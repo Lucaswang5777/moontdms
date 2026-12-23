@@ -1,6 +1,6 @@
 # MoonTDMS
 
-纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.3`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
+纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.4`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
 
 ## 已实现范围
 
@@ -16,12 +16,12 @@
 
 ## 环境与安装
 
-验证工具链：`moonc v0.10.22+124d61d05`，`moon 0.1.20261119 (738607b)`，`moonrun 0.1.20261119 (738607b)`。CI 固定安装 `0.10.22+124d61d05`，并在公开检查摘要中记录和校验三者版本。目标为 wasm-gc、wasm、js、native；JS 需要 Node.js，Linux native 需要 C 工具链。本机 Windows 未安装 MSVC/Windows SDK，native 的执行结果以 Linux CI 为准。
+验证工具链：`moonc v1.0.0-rc2+ca74ebe6d`，配套 core `1.0.0-rc2+ca74ebe6d`，`moon` 和 `moonrun` 均为 `0.1.20261207 (454d7df)`。CI 固定安装该版本并校验实际工具链。目标为 wasm-gc、wasm、js、native；JS 需要 Node.js，Linux native 需要 C 工具链。
 
 在新 MoonBit 模块中固定版本：
 
 ```sh
-moon add Lucaswang5777/moontdms@0.2.3
+moon add Lucaswang5777/moontdms@0.2.4
 ```
 
 在消费者 `moon.pkg` 中导入：
@@ -84,7 +84,7 @@ moon run examples/report --target js --deny-warn
 - `doc.find(path)`、`obj.property(name)`、`doc.channel_paths()`：查询测量文档。
 - `doc.select(paths, start=0, end=...)`：每个选中通道使用同一半开样本区间；省略 end 时取各自末尾。保留相关 root/group，复制数组；裁剪非零起点时用 `wf_increment` 调整 `wf_start_offset`。
 - `obj.waveform()`、`axis.at(i)`、`axis.values(max_samples=...)`：正有限增量与有限偏移，相对时间为 `offset + i * increment`。`wf_start_time` 原始时间戳单独保存。
-- `obj.summary()`：有限样本的总体方差、均值、极值与 RMS；统计排除 NaN/Inf 并计数，空集合返回 None。中间数值溢出返回错误。
+- `obj.summary()`：有限样本的总体方差、均值、极值与 RMS；统计排除 NaN/Inf 并计数，空集合返回 None。均值使用补偿求和，计算方差时修正均值舍入误差，避免大基线掩盖微小波动。无法表示的统计中间量会返回错误。
 - `doc.csv(waveform_time=false)`：列为 group、channel、index、value、unit、relative_time。启用波形列时每个通道均须有合法波形增量；单位来自 `unit_string`，时间量纲由调用方属性约定。
 
 I64/U64 与时间戳原字段始终保留整数精度。时间戳为 1904-01-01 纪元有符号秒和 64 位无符号秒小数；大端时间戳按 seconds/fractions 写入，小端按 fractions/seconds 写入。`unix_seconds()`、`as_double()` 和统计摘要是 Double 近似转换，大整数可能损失低位；CSV 整数文本和 JSON 十进制字符串保持精确。CSV 时间戳为 `seconds:fractions`，不冒充 ISO 时间。
@@ -155,7 +155,7 @@ python scripts/cli_smoke.py
 python scripts/audit.py
 ```
 
-将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 40 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。npTDMS/numpy 仅为开发测试依赖。
+将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 43 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。npTDMS/numpy 仅为开发测试依赖。
 
 [CI](https://github.com/Lucaswang5777/moontdms/actions) 会运行四后端和四个工作流；实际状态以对应提交的绿色运行记录为准。[查重与选题记录](docs/competition/duplicate-check.md) 说明检索范围与邻近项目边界，不代表生态绝对唯一。
 

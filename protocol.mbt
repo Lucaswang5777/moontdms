@@ -217,6 +217,31 @@ fn optional_bool(request : Json, key : String) -> Bool raise TdmsError {
 }
 
 ///|
+fn check_json_depth(text : String) -> Unit raise TdmsError {
+  let mut depth = 0
+  let mut quoted = false
+  let mut escaped = false
+  for character in text {
+    if escaped {
+      escaped = false
+    } else if quoted && character == '\\' {
+      escaped = true
+    } else if character == '"' {
+      quoted = !quoted
+    } else if !quoted {
+      match character {
+        '[' | '{' => {
+          depth += 1
+          demand(depth <= 32, "JSON nesting exceeds 32 levels")
+        }
+        ']' | '}' => depth -= 1
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
 pub fn process_json(
   text : String,
   limits~ : Limits = Limits::default(),
@@ -225,11 +250,8 @@ pub fn process_json(
   if text.length() > limits.max_bytes {
     raise Budget("JSON request characters")
   }
-  let request = @json.parse(
-    text,
-    max_nesting_depth=32,
-    reject_duplicate_keys=true,
-  ) catch {
+  check_json_depth(text)
+  let request = @json.parse(text, reject_duplicate_keys=true) catch {
     _ => raise Invalid("invalid JSON request")
   }
   demand(

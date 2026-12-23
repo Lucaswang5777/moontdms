@@ -17,3 +17,26 @@ test "JSON protocol preserves UInt64 strings and rejects duplicate fields" {
     },
   )
 }
+
+///|
+test "protocol counts containers, not brackets or escaped quotes in strings" {
+  let prefix = "{\"protocol\":\"moontdms/1\",\"op\":\"encode\",\"objects\":[{\"path\":\"/'g'/'c'\",\"type\":8,\"values\":[\"1\"]}],\"extra\":"
+  let mut nested = "\"\\\"[[{{\\\\\""
+  for level in 0..<31 {
+    nested = if level % 2 == 0 {
+      "[" + nested + "]"
+    } else {
+      "{\"k\":" + nested + "}"
+    }
+  }
+  ignore(process_json(prefix + nested + "}"))
+  assert_true(
+    try {
+      ignore(process_json(prefix + "[" + nested + "]}"))
+      false
+    } catch {
+      Invalid(message) => message == "JSON nesting exceeds 32 levels"
+      _ => false
+    },
+  )
+}

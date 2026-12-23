@@ -20,8 +20,8 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
   let mut n = 0
   let mut lo = 1.0 / 0.0
   let mut hi = -(1.0 / 0.0)
-  let mut mean = 0.0
-  let mut m2 = 0.0
+  let mut sum = 0.0
+  let mut compensation = 0.0
   let mut scale = 0.0
   let mut squares = 0.0
   let kind = self.kind.unwrap()
@@ -38,10 +38,13 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
     if x > hi {
       hi = x
     }
-    let delta = x - mean
-    mean += delta / n.to_double()
-    m2 += delta * (x - mean)
-    demand(finite(mean) && finite(m2), "numeric summary overflow")
+    let next = sum + x
+    compensation += if sum.abs() >= x.abs() {
+      sum - next + x
+    } else {
+      x - next + sum
+    }
+    sum = next
     let magnitude = x.abs()
     if magnitude > 0.0 {
       if scale < magnitude {
@@ -55,6 +58,27 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
     }
   }
   let has = n > 0
+  let mean = if lo < hi { (sum + compensation) / n.to_double() } else { lo }
+  let mut squared_deviations = 0.0
+  if lo < hi {
+    demand(finite(mean), "numeric summary overflow")
+    let mut residual = 0.0
+    for value in self.values {
+      let sample = value.as_double()
+      if finite(sample) {
+        residual += sample - mean
+      }
+    }
+    let offset = residual / n.to_double()
+    for value in self.values {
+      let sample = value.as_double()
+      if finite(sample) {
+        let deviation = sample - mean - offset
+        squared_deviations += deviation * deviation
+      }
+    }
+    demand(finite(squared_deviations), "numeric summary overflow")
+  }
   {
     total: self.values.length(),
     finite_count: n,
@@ -75,7 +99,7 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
       None
     },
     population_variance: if has {
-      Some(m2 / n.to_double())
+      Some(squared_deviations / n.to_double())
     } else {
       None
     },
