@@ -12,10 +12,10 @@ jobs:
       matrix:
         target: [wasm-gc, wasm, js, native]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
       - name: Install pinned official MoonBit
@@ -55,7 +55,7 @@ jobs:
           moon run examples/crop --deny-warn --target ${{ matrix.target }}
           moon run examples/report --deny-warn --target ${{ matrix.target }}
           moon run examples/daqmx --deny-warn --target ${{ matrix.target }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         if: matrix.target == 'js'
         with:
           python-version: '3.12'
