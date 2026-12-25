@@ -6,10 +6,12 @@ test "npTDMS short string index marker remains bounded and readable" {
         Textual("µV"),
         Textual(""),
       ]),
+      DataObject::new(ObjectPath::root()),
+      DataObject::new(ObjectPath::group("g")),
     ],
   }
   let canonical = write(doc)
-  // Object count, path byte length, then eleven ASCII path bytes.
+  // Object count, path byte length, then eight ASCII path bytes.
   let marker = 28 + 4 + 4 + 8
   let legacy = Bytes::makei(canonical.length(), i => {
     if i == marker {

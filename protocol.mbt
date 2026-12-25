@@ -113,6 +113,8 @@ fn value_to_json(v : Value) -> Json {
         Json::string("NaN")
       } else if n.is_inf() {
         Json::string(if n > 0.0 { "Infinity" } else { "-Infinity" })
+      } else if negative_zero(n) {
+        Json::number(n, repr="-0.0")
       } else {
         Json::number(n)
       }

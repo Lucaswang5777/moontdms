@@ -283,3 +283,148 @@ test "protocol integer fields respect the exact decimal token before conversion"
     }
   }
 }
+
+///|
+test "terminated metadata consumes its full field but not embedded NULs" {
+  for big in [false, true] {
+    let w = Writer::new(big, Limits::default())
+    for s in ["", "\u0000", "a\u0000b\u0000", "scaled\u0000", "测量"] {
+      w.string(s)
+    }
+    let b = w.finish()
+    let r = Reader::new(b, 0, b.length(), big, Limits::default())
+    for s in ["", "", "a\u0000b", "scaled", "测量"] {
+      assert_eq(r.string(), s)
+    }
+    assert_eq(r.pos, r.end)
+  }
+}
+
+///|
+test "raw text is offset delimited and logical metadata cannot lose a terminator" {
+  let path = ObjectPath::channel("g", "c")
+  let c = DataObject::new(path, kind=Text, values=[
+    Textual("x\u0000"),
+    Textual("\u0000"),
+    Textual(""),
+  ])
+  let d : Document = { objects: [c], }
+  set_property(c, { name: "text", kind: Text, value: Textual("a\u0000b"), })
+  assert_eq(read(write(d)).find(path), Some(c))
+  set_property(c, { name: "text", kind: Text, value: Textual("x\u0000"), })
+  assert_true(
+    try {
+      ignore(write(d))
+      false
+    } catch {
+      Invalid(_) => true
+      e => raise e
+    },
+  )
+}
+
+///|
+test "waveform count follows empty, prefix and nested crops with its original type" {
+  let path = ObjectPath::channel("g", "x")
+  let c = DataObject::new(path, kind=I16, values=[
+    Signed(1L),
+    Signed(2L),
+    Signed(3L),
+  ])
+  let doc : Document = { objects: [c], }
+  assert_eq(doc.select([path], end=1).objects[0].property("wf_samples"), None)
+  for row in [(I32, Signed(3L)), (U64, Unsigned(3UL)), (F32, Real(3.0))] {
+    let (kind, value) = row
+    set_property(c, { name: "wf_samples", kind, value, })
+    let prefix = doc.select([path], end=2)
+    let empty = prefix.select([path], start=2, end=2)
+    for cut in [prefix, empty] {
+      let ch = read(write(cut)).find(path).unwrap()
+      assert_eq(ch.properties[0].kind, kind)
+      assert_eq(
+        ch.property("wf_samples").unwrap().as_double(),
+        ch.values.length().to_double(),
+      )
+    }
+    assert_eq(c.property("wf_samples"), Some(value))
+  }
+}
+
+///|
+test "raw DAQmx crop preserves waveform count type and source metadata" {
+  let a = read_acquisition(independent_daqmx_fixture())
+  let c = a.metadata.objects[0]
+  set_property(c, { name: "wf_samples", kind: I32, value: Signed(4L), })
+  for big in [false, true] {
+    let b = a.select([c.path], start=1, end=3).write(big_endian=big)
+    let out = read_acquisition(b)
+    assert_eq(
+      out.metadata.find(c.path).unwrap().property("wf_samples"),
+      Some(Signed(2L)),
+    )
+    assert_eq(out.daqmx[0].scalers[0].values.length(), 2)
+  }
+  assert_eq(c.property("wf_samples"), Some(Signed(4L)))
+}
+
+///|
+test "writer adds missing parents once and budgets unique ancestors across segments" {
+  let a = DataObject::new(ObjectPath::channel("g'1", "c"), kind=I16, values=[
+    Signed(2L),
+  ])
+  let b = DataObject::new(ObjectPath::channel("g2", "x"), kind=I16, values=[
+    Signed(3L),
+  ])
+  let first : Document = { objects: [a], }
+  let second : Document = { objects: [b], }
+  let three = { ..Limits::default(), max_objects: 3, }
+  assert_eq(read(write(Document::new())).objects, [
+    DataObject::new(ObjectPath::root()),
+  ])
+  for
+    bytes in [
+      write(first, limits=three),
+      write_interleaved(first, limits=three),
+    ] {
+    let r = Reader::new(bytes, 28, bytes.length(), false, three)
+    assert_eq(r.u32(), 3U)
+    let out = read(bytes, limits=three)
+    assert_eq(out.objects, [
+      a,
+      DataObject::new(ObjectPath::root()),
+      DataObject::new(ObjectPath::group("g'1")),
+    ])
+    assert_eq(read(write(out)), out)
+  }
+  assert_eq(first.objects, [a])
+  assert_true(
+    try {
+      ignore(write(first, limits={ ..three, max_objects: 2, }))
+      false
+    } catch {
+      Budget(_) => true
+      e => raise e
+    },
+  )
+  assert_true(
+    try {
+      ignore(
+        write_segments([first, second], limits={ ..three, max_objects: 4, }),
+      )
+      false
+    } catch {
+      Budget(_) => true
+      e => raise e
+    },
+  )
+  assert_eq(read(write_segments([first, second])).objects.length(), 5)
+}
+
+///|
+test "JSON and CSV preserve the sign of a floating zero" {
+  let minus = 9223372036854775808UL.reinterpret_as_double()
+  let v : Value = Real(minus)
+  assert_eq(value_to_json(v).stringify(), "-0.0")
+  assert_eq(v.text(), "-0.0")
+  assert_false(negative_zero(0.0))
+}

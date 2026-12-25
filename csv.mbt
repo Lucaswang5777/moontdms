@@ -4,11 +4,16 @@ fn csv_quote(text : String) -> String {
 }
 
 ///|
+fn negative_zero(n : Double) -> Bool {
+  n == 0.0 && n.reinterpret_as_uint64() != 0UL
+}
+
+///|
 pub fn Value::text(self : Value) -> String {
   match self {
     Signed(n) => n.to_string()
     Unsigned(n) => n.to_string()
-    Real(n) => n.to_string()
+    Real(n) => if negative_zero(n) { "-0.0" } else { n.to_string() }
     Textual(s) => s
     Logical(b) => if b { "true" } else { "false" }
     Instant(t) => t.seconds.to_string() + ":" + t.fractions.to_string()

@@ -48,7 +48,10 @@ def compare(blob):
 def assert_encoded(objects, **options):
     blob = bytes.fromhex(call('encode', objects=objects, **options)['hex'])
     actual = call('decode', hex=blob.hex())['objects']
-    assert len(actual) == len(objects)
+    # The caller supplies only channels in group g. Neither ancestor is optional on disk.
+    assert len(actual) == len(objects) + 2
+    assert actual[len(objects):] == [dict(path=p, type=None, values=[], properties=[])
+                                    for p in ('/', "/'g'")]
     for source, decoded in zip(objects, actual):
         assert source['path'] == decoded['path'] and source['type'] == decoded['type']
         assert source['values'] == decoded['values'], (source, decoded)

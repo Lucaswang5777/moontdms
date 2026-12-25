@@ -10,6 +10,8 @@ test "interleaved heterogeneous widths preserve frame order" {
         Real(3.5),
         Real(4.5),
       ]),
+      DataObject::new(ObjectPath::root()),
+      DataObject::new(ObjectPath::group("g")),
     ],
   }
   for big in [false, true] {

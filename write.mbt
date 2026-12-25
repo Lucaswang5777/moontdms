@@ -20,16 +20,49 @@ fn string_payload(obj : DataObject, limits : Limits) -> Bytes raise TdmsError {
 }
 
 ///|
+// Append missing ancestors without changing the caller's object or channel order.
+fn with_parents(
+  doc : Document,
+  limits : Limits,
+) -> Array[DataObject] raise TdmsError {
+  doc.validate(limits)
+  let objects = doc.objects.copy()
+  let groups : Map[String, Bool] = Map([])
+  let mut root = false
+  for obj in doc.objects {
+    match obj.path.parts {
+      [] => root = true
+      [name] => groups[name] = true
+      _ => ()
+    }
+  }
+  if !root {
+    objects.push(DataObject::new(ObjectPath::root()))
+    bounded_text("/", limits)
+  }
+  for obj in doc.objects {
+    if obj.path.parts is [group, _] && !groups.contains(group) {
+      objects.push(DataObject::new(ObjectPath::group(group)))
+      groups[group] = true
+    }
+  }
+  if objects.length() > limits.max_objects {
+    raise Budget("objects including parents")
+  }
+  objects
+}
+
+///|
 pub fn write(
   doc : Document,
   big_endian~ : Bool = false,
   limits~ : Limits = Limits::default(),
 ) -> Bytes raise TdmsError {
-  doc.validate(limits)
+  let objects = with_parents(doc, limits)
   let meta = Writer::new(big_endian, limits)
   let raw = Writer::new(big_endian, limits)
-  meta.uint(doc.objects.length().to_uint64(), 4)
-  for obj in doc.objects {
+  meta.uint(objects.length().to_uint64(), 4)
+  for obj in objects {
     meta.string(obj.path.text())
     match obj.kind {
       None => meta.uint(0xffffffffUL, 4)

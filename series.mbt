@@ -17,8 +17,7 @@ pub fn write_segments(
   let mut properties = 0
   let out = Writer::new(false, limits)
   for part in parts {
-    part.validate(limits)
-    for obj in part.objects {
+    for obj in with_parents(part, limits) {
       let key = obj.path.text()
       paths[key] = true
       if paths.length() > limits.max_objects {

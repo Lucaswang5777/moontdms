@@ -1,6 +1,6 @@
 # MoonTDMS
 
-纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.6`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
+纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.7`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
 
 ## 已实现范围
 
@@ -21,7 +21,7 @@
 在新 MoonBit 模块中固定版本：
 
 ```sh
-moon add Lucaswang5777/moontdms@0.2.6
+moon add Lucaswang5777/moontdms@0.2.7
 ```
 
 在消费者 `moon.pkg` 中导入：
@@ -76,6 +76,11 @@ moon run examples/report --target js --deny-warn
 这些示例通过公开接口构建，不依赖库的私有测试函数。每个程序对输出执行断言。
 
 ## API 和精度约定
+
+- `write`、交错、多段及 DAQmx 写出会在已有对象之后补齐缺少的文件和组对象。它们计入 `max_objects`，读回时可按路径查找，原始对象的相对顺序不变。
+- 读取按长度编码的元数据时忽略末尾一个 NUL，保留中间 NUL；传入 API 的逻辑属性名和文本属性值不应自行追加终止符。按偏移表编码的字符串通道样本不作此处理。
+- 截短通道时，`select` 和 `crop_raw` 将已有数值型 `wf_samples` 更新为输出点数（空区间为 0），保留类型，不凭空添加计数。类型无法表示新计数时返回错误。
+- 浮点负零导出为 `-0.0`；JSON 下游若将其转换为整数，符号仍可能丢失。
 
 公开接口清单见 [pkg.generated.mbti](pkg.generated.mbti)，模型和处理顺序见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -156,7 +161,7 @@ python scripts/cli_smoke.py
 python scripts/audit.py
 ```
 
-将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 53 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。另有跨段测量回归，覆盖混合通道、继承缩放写回、空首段、端序切换及共享缓冲区计数。npTDMS/numpy 仅为开发测试依赖。
+将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 59 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。另有跨段测量回归，覆盖混合通道、继承缩放写回、空首段、端序切换及共享缓冲区计数。npTDMS/numpy 仅为开发测试依赖。
 
 [CI](https://github.com/Lucaswang5777/moontdms/actions) 会运行四后端和四个工作流；实际状态以对应提交的绿色运行记录为准。[查重与选题记录](docs/competition/duplicate-check.md) 说明检索范围与邻近项目边界，不代表生态绝对唯一。
 

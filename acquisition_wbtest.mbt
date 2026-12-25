@@ -39,7 +39,12 @@ test "DAQmx independently assembled fixture preserves raw and physical crop" {
 test "physical rewrite explicitly suppresses a second NI scale" {
   let source = read_acquisition(independent_daqmx_fixture()).physical()
   let after = read_acquisition(write(source)).physical()
-  assert_eq(after, source)
+  assert_eq(source.objects.length(), 1)
+  assert_eq(after.objects, [
+    source.objects[0],
+    DataObject::new(ObjectPath::root()),
+    DataObject::new(ObjectPath::group("acq")),
+  ])
 }
 
 ///|
@@ -200,7 +205,13 @@ test "inherited scale is applied once and channel scaled marker takes precedence
     Real(26.5),
     Real(51.5),
   ])
-  assert_eq(read_acquisition(write(p)).physical(), p)
+  let after = read_acquisition(write(p)).physical()
+  assert_eq(p.objects.length(), 2)
+  assert_eq(after.objects, [
+    p.objects[0],
+    p.objects[1],
+    DataObject::new(ObjectPath::root()),
+  ])
 }
 
 ///|

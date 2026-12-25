@@ -44,6 +44,27 @@ pub fn Document::select(
       }
       let stop = end.unwrap_or(obj.values.length())
       let copy = copy_object(obj, start, stop)
+      if start != 0 || stop != obj.values.length() {
+        for p in obj.properties {
+          if p.name == "wf_samples" {
+            let count = stop - start
+            let value : Value = match p.value {
+              Signed(_) => Signed(count.to_int64())
+              Unsigned(_) => Unsigned(count.to_uint64())
+              Real(_) => {
+                let n = count.to_double()
+                demand(
+                  p.kind != F32 || Float::from_double(n).to_double() == n,
+                  "inexact waveform count",
+                )
+                Real(n)
+              }
+              _ => raise Invalid("non-numeric waveform count")
+            }
+            set_property(copy, { ..p, value, })
+          }
+        }
+      }
       if start > 0 && obj.property("wf_increment") is Some(increment) {
         let dt = increment.as_double()
         demand(finite(dt) && dt > 0.0, "invalid waveform increment")

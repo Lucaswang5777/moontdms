@@ -87,6 +87,11 @@ fn Document::validate(self : Document, limits : Limits) -> Unit raise TdmsError 
         !p.name.is_empty() && !names.contains(p.name),
         "empty or duplicate property name",
       )
+      // A trailing NUL in a logical property would be lost on re-read.
+      demand(!p.name.has_suffix("\u0000"), "property name ends in a terminator")
+      if p.value is Textual(s) {
+        demand(!s.has_suffix("\u0000"), "property value ends in a terminator")
+      }
       bounded_text(p.name, limits)
       bounded_value(p.value, limits)
       names[p.name] = true

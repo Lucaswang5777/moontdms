@@ -118,9 +118,33 @@ def segment_transitions():
         reject('raw', data)
 
 
+def metadata_edges():
+    for big in (False, True):
+        e = '>' if big else '<'
+        for key, status, path in (('NI_Scaling_Status', 'scaled\0', X),
+                                  ('NI_Scaling_Status\0', 'scaled', X + '\0')):
+            rules = {**ORDINARY, key: status}
+            def payload(properties):
+                meta = struct.pack(e+'I', 1) + text(path, e) + struct.pack(e+'IIIQ', 20, 2, 1, 3)
+                return segment(meta + props(properties, e), struct.pack(e+'3h', 1, 2, 3), big, 14)
+            assert values(call('physical', payload(rules)), X) == RAW
+            reject('decode', payload({**rules, 'NI_Scaling_Status\0': 'scaled', 'NI_Scaling_Status': 'scaled'}))
+        folders = b''.join(text(p, e) + struct.pack(e+'II', 0xffffffff, 0) for p in (GROUP, GROUP+'\0'))
+        reject('decode', segment(struct.pack(e+'I', 2) + folders, b'', big, 6))
+        source = daq(big, rules=dict(linear(2., 1.), wf_samples=3))
+        for op in ('crop_raw', 'select'):
+            for start, end in [(0, 2), (1, 3), (2, 2)]:
+                out = call(op, source, paths=[D], start=start, end=end)
+                c = ref(bytes.fromhex(out['hex']))['acq']['d']
+                assert c.properties['wf_samples'] == len(c) == end-start
+                assert list(c[:]) == PHYSICAL[start:end]
+
+
 if __name__ == '__main__':
     inheritance()
     inherited_selection()
     default_read()
     segment_transitions()
+    metadata_edges()
+    print('PASS metadata regressions: NUL, duplicate names and paths, raw and physical waveform counts')
     print('PASS measurement regressions: inherited graphs, mixed reads, empty headers, endian, shared buffers')

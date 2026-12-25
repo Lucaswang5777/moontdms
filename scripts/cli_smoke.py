@@ -24,7 +24,10 @@ def main():
                                {'name': 'unit_string', 'type': 32, 'value': 'V'}]}]
     encoded = call('encode', objects=objects)['hex']
     decoded = call('decode', hex=encoded)['objects']
-    assert decoded == objects
+    assert decoded == objects + [
+        {'path': path, 'type': None, 'values': [], 'properties': []}
+        for path in ('/', "/'g'")
+    ]
     assert len(call('inspect', hex=encoded)['segments']) == 1
     cropped = call('select', hex=encoded, paths=["/'g'/'voltage'"], start=1, end=3)['hex']
     result = call('decode', hex=cropped)['objects'][0]

@@ -82,7 +82,14 @@ fn Reader::signed(self : Reader, width : Int32) -> Int64 raise TdmsError {
 fn Reader::string(self : Reader) -> String raise TdmsError {
   let size = self.bounded(4, self.limits.max_string_bytes, "string bytes")
   let b = self.take(size)
-  @utf8.decode(b) catch {
+  // The length includes an optional terminator. Consume it before decoding,
+  // keeping embedded zeros and the separate raw string offset table intact.
+  let payload = if size > 0 && b[size - 1] == b'\x00' {
+    Bytes::makei(size - 1, i => b[i])
+  } else {
+    b
+  }
+  @utf8.decode(payload) catch {
     _ => raise Invalid("invalid UTF-8")
   }
 }
