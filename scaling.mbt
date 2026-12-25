@@ -54,6 +54,10 @@ fn scale_count(obj : DataObject) -> Int32 raise TdmsError {
         _ => raise Invalid("invalid scale property index")
       }
       demand(n >= 0 && n < 128, "scale index exceeds graph bound")
+      demand(
+        p.name == "NI_Scale[\{n}]_Scale_Type",
+        "noncanonical scale property index",
+      )
       inferred = if inferred > n { inferred } else { n + 1 }
     }
   }
@@ -224,7 +228,21 @@ fn table_value(x : Double, xs : Array[Double], ys : Array[Double]) -> Double {
       lo = mid
     }
   }
-  ys[lo] + (x - xs[lo]) / (xs[hi] - xs[lo]) * (ys[hi] - ys[lo])
+  if x == xs[lo] {
+    return ys[lo]
+  }
+  // Avoid overflowing either difference when endpoints straddle zero.
+  let span = xs[hi] - xs[lo]
+  let t = if span.is_inf() {
+    (x * 0.5 - xs[lo] * 0.5) / (xs[hi] * 0.5 - xs[lo] * 0.5)
+  } else {
+    (x - xs[lo]) / span
+  }
+  if (ys[lo] < 0.0) != (ys[hi] < 0.0) {
+    (1.0 - t) * ys[lo] + t * ys[hi]
+  } else {
+    ys[lo] + t * (ys[hi] - ys[lo])
+  }
 }
 
 ///|
@@ -232,7 +250,6 @@ fn compute_scales(
   obj : DataObject,
   daq : DaqChannel?,
   plan : Array[ScaleOp],
-  limits : Limits,
 ) -> (DataType?, Array[Value]) raise TdmsError {
   if plan.is_empty() {
     if daq is Some(d) {
@@ -255,7 +272,6 @@ fn compute_scales(
   let cache : Array[Array[Value]?] = Array::make(plan.length(), None)
   let kinds : Array[DataType?] = Array::make(plan.length(), None)
   let mut remaining = plan.length()
-  let mut allocated = 0
   while remaining > 0 {
     let before = remaining
     for i = 0; i < plan.length(); i = i + 1 {
@@ -329,11 +345,6 @@ fn compute_scales(
           })
         }
       }
-      demand(
-        values.length() <= limits.max_samples - allocated,
-        "scale graph intermediate sample budget",
-      )
-      allocated += values.length()
       kinds[i] = match op {
         Scaler(id) =>
           Some(
@@ -367,44 +378,114 @@ pub fn Acquisition::physical(
   self : Acquisition,
   limits~ : Limits = Limits::default(),
 ) -> Document raise TdmsError {
+  self.materialize(limits, true)
+}
+
+///|
+fn declares_scale(obj : DataObject) -> Bool {
+  if obj.property("NI_Scaling_Status") == Some(Textual("scaled")) {
+    return false
+  }
+  match obj.property("NI_Number_Of_Scales") {
+    Some(Unsigned(0UL)) | Some(Signed(0L)) | Some(Real(0.0)) => false
+    Some(_) => true
+    None =>
+      obj.properties
+      .iter()
+      .any(p => {
+        p.name.has_prefix("NI_Scale[") && p.name.has_suffix("]_Scale_Type")
+      })
+  }
+}
+
+///|
+fn mark_scaled(obj : DataObject) -> Unit {
+  set_property(obj, {
+    name: "NI_Scaling_Status",
+    kind: Text,
+    value: Textual("scaled"),
+  })
+}
+
+///|
+fn Acquisition::materialize(
+  self : Acquisition,
+  limits : Limits,
+  scale_ordinary : Bool,
+) -> Document raise TdmsError {
   self.validate(limits)
   let result = Document::new()
+  let mut remaining = limits.max_samples
+  let mut properties = limits.max_properties
+  let daq_groups : Map[String, Bool] = Map([])
+  for d in self.daqmx {
+    daq_groups[d.path.parts[0]] = true
+  }
   for obj in self.metadata.objects {
     let copy = copy_object(obj, 0, obj.values.length())
-    if obj.path.parts.length() == 2 {
-      let owner = scale_owner(self.metadata, obj)
-      let plan = match owner {
-        Some(o) => scale_plan(o)
-        None => []
+    if obj.path.parts.length() < 2 {
+      // Some readers continue searching parent graphs even on marked channels.
+      if (
+          scale_ordinary ||
+          obj.path.parts.is_empty() ||
+          daq_groups.contains(obj.path.parts[0])
+        ) &&
+        declares_scale(obj) {
+        mark_scaled(copy)
       }
-      let (kind, values) = compute_scales(
-        obj,
-        self.raw_channel(obj.path),
-        plan,
-        limits,
-      )
-      copy.kind = kind
-      copy.values.clear()
-      for v in values {
-        copy.values.push(v)
-      }
-      if !plan.is_empty() || self.raw_channel(obj.path) is Some(_) {
-        set_property(copy, {
-          name: "NI_Scaling_Status",
-          kind: Text,
-          value: Textual("scaled"),
-        })
+    } else {
+      let daq = self.raw_channel(obj.path)
+      if daq is Some(_) || scale_ordinary {
+        let plan = match scale_owner(self.metadata, obj) {
+          Some(o) => scale_plan(o)
+          None => []
+        }
+        // All graph operations preserve length. Reserve all nodes before allocating.
+        let count = match daq {
+          Some(d) => d.scalers[0].values.length()
+          None => obj.values.length()
+        }
+        remaining -= checked_product(count, plan.length(), remaining)
+        let (kind, values) = compute_scales(obj, daq, plan)
+        copy.kind = kind
+        copy.values.clear()
+        for v in values {
+          copy.values.push(v)
+        }
+        if !plan.is_empty() || daq is Some(_) {
+          mark_scaled(copy)
+        }
+      } else if !declares_scale(obj) &&
+        obj.property("NI_Scaling_Status") != Some(Textual("scaled")) {
+        // A mixed default read must keep ordinary counts raw. Preserve their
+        // inherited graph locally only if the same parent is being neutralized.
+        let group = self.metadata.find(ObjectPath::group(obj.path.parts[0]))
+        let parent = match group {
+          Some(g) if declares_scale(g) =>
+            if daq_groups.contains(obj.path.parts[0]) {
+              Some(g)
+            } else {
+              None
+            }
+          _ => self.metadata.find(ObjectPath::root())
+        }
+        if parent is Some(o) && declares_scale(o) {
+          for p in o.properties {
+            if is_scale_property(p.name) {
+              if copy.properties.length() >= properties &&
+                copy.property(p.name) is None {
+                raise Budget("properties")
+              }
+              set_property(copy, p)
+            }
+          }
+        }
       }
     }
-    // Normalized values must not fall back to a group/file scale in readers.
-    if obj.path.parts.length() < 2 &&
-      obj.property("NI_Number_Of_Scales") is Some(_) {
-      set_property(copy, {
-        name: "NI_Scaling_Status",
-        kind: Text,
-        value: Textual("scaled"),
-      })
+    if copy.properties.length() > properties {
+      raise Budget("properties")
     }
+    properties -= copy.properties.length()
     result.objects.push(copy)
   }
   result.validate(limits)

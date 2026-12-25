@@ -64,10 +64,6 @@ fn read_contiguous(
     chunk_size += idx.size
     sample_count += idx.count
     channels.push((i, idx))
-    match state.endian[i] {
-      Some(big) => demand(big == seg.big_endian, "channel endianness changed")
-      None => state.endian[i] = Some(seg.big_endian)
-    }
   }
   let raw_size = r.end - r.pos
   if chunk_size == 0 {
@@ -82,6 +78,11 @@ fn read_contiguous(
     limits.max_samples - state.samples,
   )
   state.samples += total
+  for (i, idx) in channels {
+    if chunks > 0 && idx.count > 0 {
+      state.history.record(state.doc.objects[i].path)
+    }
+  }
   for chunk = 0; chunk < chunks; chunk = chunk + 1 {
     if flag(seg.toc, 32U) {
       read_interleaved(r, channels, state)
@@ -110,6 +111,6 @@ pub fn read(
   if acquisition.daqmx.is_empty() {
     acquisition.metadata
   } else {
-    acquisition.physical(limits~)
+    acquisition.materialize(limits, false)
   }
 }

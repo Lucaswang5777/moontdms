@@ -174,16 +174,13 @@ fn read_daq_raw(
     }
     channels.push((i, idx))
   }
-  let counts = Array::make(widths.length(), 0)
+  let counts : Array[Int32?] = Array::make(widths.length(), None)
   for (_, idx) in channels {
     for s in idx.daq.unwrap().scalers {
-      if counts[s.buffer] != 0 {
-        demand(
-          counts[s.buffer] == idx.count,
-          "inconsistent DAQmx buffer sample counts",
-        )
+      if counts[s.buffer] is Some(count) {
+        demand(count == idx.count, "inconsistent DAQmx buffer sample counts")
       }
-      counts[s.buffer] = idx.count
+      counts[s.buffer] = Some(idx.count)
     }
   }
   let starts : Array[Int32] = []
@@ -191,7 +188,7 @@ fn read_daq_raw(
   for b = 0; b < widths.length(); b = b + 1 {
     starts.push(chunk_bytes)
     let n = checked_product(
-      counts[b],
+      counts[b].unwrap_or(0),
       widths[b],
       limits.max_bytes - chunk_bytes,
     )
@@ -208,6 +205,9 @@ fn read_daq_raw(
   for (i, idx) in channels {
     let layout = idx.daq.unwrap()
     let path = state.doc.objects[i].path
+    if chunks > 0 && idx.count > 0 {
+      state.history.record(path)
+    }
     let target = match state.daqmx[i] {
       Some(c) => c
       None => {
@@ -285,6 +285,11 @@ pub fn read_acquisition(
     if flag(seg.toc, 8U) {
       for i in state.active {
         if state.enabled[i] {
+          match state.endian[i] {
+            Some(big) =>
+              demand(big == seg.big_endian, "channel endianness changed")
+            None => state.endian[i] = Some(seg.big_endian)
+          }
           demand(
             (state.cache[i].unwrap().daq is Some(_)) == flag(seg.toc, 128U),
             "mixed ordinary/DAQmx raw indexes",

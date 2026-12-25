@@ -22,7 +22,7 @@ jobs:
         shell: bash
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moonbit.sh
-          bash /tmp/install-moonbit.sh '1.0.0-rc2+ca74ebe6d'
+          bash /tmp/install-moonbit.sh '1.0.0-rc3+59b6157b9'
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
       - name: Toolchain and interfaces
         shell: bash
@@ -31,10 +31,10 @@ jobs:
           versions="$(moon version --all)"
           compiler="$(moonc -v)"
           printf '%s\n%s\n' "$versions" "$compiler"
-          grep -Eq '^moon 0\.1\.20261207 \(454d7df ' <<<"$versions"
-          grep -Eq '^moonrun 0\.1\.20261207 \(454d7df ' <<<"$versions"
-          grep -Fq 'v1.0.0-rc2+ca74ebe6d' <<<"$compiler"
-          grep -F 'version = "1.0.0-rc2+ca74ebe6d"' "$HOME/.moon/lib/core/moon.mod"
+          grep -Eq '^moon 0\.1\.20261218 \(6ec65ea ' <<<"$versions"
+          grep -Eq '^moonrun 0\.1\.20261218 \(6ec65ea ' <<<"$versions"
+          grep -Fq 'v1.0.0-rc3+59b6157b9' <<<"$compiler"
+          grep -F 'version = "1.0.0-rc3+59b6157b9"' "$HOME/.moon/lib/core/moon.mod"
           {
             echo '### Validated MoonBit toolchain'
             echo '```text'
@@ -65,6 +65,7 @@ jobs:
           python -m pip install numpy==2.3.5 npTDMS==1.10.0
           python scripts/differential.py --no-build
           python scripts/daqmx_differential.py
+          python scripts/measurement_regression.py
           python scripts/cli_smoke.py
           python scripts/test_audit.py
           python scripts/audit.py

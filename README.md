@@ -1,6 +1,6 @@
 # MoonTDMS
 
-纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.4`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
+纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.5`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
 
 ## 已实现范围
 
@@ -16,12 +16,12 @@
 
 ## 环境与安装
 
-验证工具链：`moonc v1.0.0-rc2+ca74ebe6d`，配套 core `1.0.0-rc2+ca74ebe6d`，`moon` 和 `moonrun` 均为 `0.1.20261207 (454d7df)`。CI 固定安装该版本并校验实际工具链。目标为 wasm-gc、wasm、js、native；JS 需要 Node.js，Linux native 需要 C 工具链。
+验证工具链：`moonc v1.0.0-rc3+59b6157b9`，配套 core `1.0.0-rc3+59b6157b9`，`moon` 和 `moonrun` 均为 `0.1.20261218 (6ec65ea)`。CI 固定安装该版本并校验实际工具链。目标为 wasm-gc、wasm、js、native；JS 需要 Node.js，Linux native 需要 C 工具链。
 
 在新 MoonBit 模块中固定版本：
 
 ```sh
-moon add Lucaswang5777/moontdms@0.2.4
+moon add Lucaswang5777/moontdms@0.2.5
 ```
 
 在消费者 `moon.pkg` 中导入：
@@ -98,7 +98,7 @@ I64/U64 与时间戳原字段始终保留整数精度。时间戳为 1904-01-01 
 - `a.physical()` 按通道→组→文件的 NI 属性查找缩放图，输出有单位的普通 `Document`；实现 Linear、Polynomial、Table、Add、Subtract、AdvancedAPI 和原始 scaler 节点。`NI_Scaling_Status=scaled` 避免重复换算，规范化输出也标记继承缩放已执行。NI Subtract 为 right−left；Table 按 scaled values 到 pre-scaled values 插值。
 - `a.select(paths, start=1, end=3).write()` 同步裁剪各 scaler，保存精确整数、scale id、NI 属性，并按 `wf_increment` 更新 `wf_start_offset`；重写采用 byte-aligned DAQmx 索引，重新组织段与缓冲，不保证原文件逐字节相同。digital bit 解包为 0/1 后规范化写出。
 - `write(a.physical())` 则生成普通物理值 TDMS；原始 counts 仍在原 `Acquisition`。未知传感器缩放可通过 raw 接口保留和裁剪，但 `physical` 明确报 Unsupported。
-- `read(bytes)` 对 DAQmx 调用物理量解释；普通通道保留已有 raw 语义。需要解释普通通道缩放时同样显式调用 `read_acquisition(bytes).physical()`。
+- `read(bytes)` 对 DAQmx 调用物理量解释；普通通道保留已有 raw 语义。混合文件中，若组或文件级缩放需标为已执行，仍依赖该图的普通通道会保留一份通道级规则，避免写回后丢失换算或重复缩放。需要解释普通通道缩放时同样显式调用 `read_acquisition(bytes).physical()`。
 
 独立合成文件 [voltage.tdms](fixtures/daqmx/voltage.tdms) 包含 I16 counts `[-100,0,100,200]`、斜率 0.25、截距 1.5、单位 V、间隔 0.01、起点 0.5；物理量为 `[-23.5,1.5,26.5,51.5]` V。裁剪 `[1,3)` 后保存 counts `[0,100]` 与完整缩放属性，外部读取器读得 `[1.5,26.5]` V，起点 0.51。公共 API 演示嵌入同一文件的字节，无需宿主文件系统：
 
@@ -106,7 +106,7 @@ I64/U64 与时间戳原字段始终保留整数精度。时间戳为 1904-01-01 
 moon run examples/daqmx --target js --deny-warn
 ```
 
-详见 [完整操作流程](docs/daqmx-workflow.md) 和 [格式覆盖矩阵](docs/format-coverage.md)。缩放图最多 128 节点，有向图环、缺参数、越界输入返回错误；中间数组累计计入样本预算。Double 物理量可能舍入超过 2^53 的原始整数，raw 接口保留精确值。
+详见 [完整操作流程](docs/daqmx-workflow.md) 和 [格式覆盖矩阵](docs/format-coverage.md)。缩放图最多 128 节点，有向图环、缺参数、越界输入返回错误；所有参与换算的通道按节点数 × 样本数累计，共享 `max_samples` 中间结果上限（与输入样本上限分别核算）。Double 物理量可能舍入超过 2^53 的原始整数，raw 接口保留精确值。
 
 ## JSON 协议和 CLI
 
@@ -128,7 +128,7 @@ POSIX shell 示例；PowerShell 建议由脚本通过参数数组传递 JSON，�
 | select | hex、paths，可选 start/end | hex |
 | csv | hex，可选 waveform_time | csv |
 
-对象字段：`path`、`type`（TDMS 数值码，root/group 为 null）、`values`、`properties`。属性为 `{name,type,value}`。所有有/无符号整数值使用十进制字符串；浮点用 JSON number 或 `"NaN"`/`"Infinity"`/`"-Infinity"`；布尔用 JSON boolean；时间戳用 `{"seconds":"...","fractions":"..."}`。拒绝重复 JSON key，嵌套深度限 32。默认预算见 `Limits::default()`。
+对象字段：`path`、`type`（TDMS 数值码，root/group 为 null）、`values`、`properties`。属性为 `{name,type,value}`。所有有/无符号整数值和时间戳字段使用十进制字符串（仅 ASCII 数字，有符号值可带前导负号）；浮点用可表示的有限 JSON number 或 `"NaN"`/`"Infinity"`/`"-Infinity"`；布尔用 JSON boolean；时间戳用 `{"seconds":"...","fractions":"..."}`。拒绝重复 JSON key，嵌套深度限 32。默认预算见 `Limits::default()`。
 
 ## 预算与已知限制
 
@@ -136,7 +136,7 @@ POSIX shell 示例；PowerShell 建议由脚本通过参数数组传递 JSON，�
 
 `max_bytes` 约束单次输入或生成的输出字节，不是进程峰值内存保证。数组、JSON、临时缓冲与复制会额外分配；JSON 的请求上限按 UTF-16 code units 检查，hex 与 JSON 响应会膨胀。生产宿主仍须设置请求/并发限制。未提供性能或覆盖率百分比承诺。
 
-当前尚未达到完整 TDMS 2.0 兼容；标准全量支持是目标，不是本版本声明。申报范围以 [格式覆盖矩阵](docs/format-coverage.md) 所列的已验证子集为准。明确不支持 TDMS 1.0（4712）、RTD/应变/热敏电阻/热电偶传感器换算、非零 DAQmx sample-format bitmap、扩展/复数浮点、XML TDM、索引 sidecar、硬件驱动、尾部不完整 chunk 恢复、unfinished segment sentinel、跨段改变同一通道类型或端序、`name` 属性触发的对象重命名。这些输入返回错误。若同一 DAQmx 通道已有采样，而后续段修改 `NI_Scale[...]` 属性，`read_acquisition` 拒绝整个文件，不返回部分数据，也不把新缩放追溯用于旧 counts；详情与回归场景见格式覆盖矩阵。读取兼容 npTDMS 1.10.0 的字符串长度标记 20，但仍读取并校验其 8 字节总大小；自身字符串索引写出标记 28。
+当前尚未达到完整 TDMS 2.0 兼容；标准全量支持是目标，不是本版本声明。申报范围以 [格式覆盖矩阵](docs/format-coverage.md) 所列的已验证子集为准。明确不支持 TDMS 1.0（4712）、RTD/应变/热敏电阻/热电偶传感器换算、非零 DAQmx sample-format bitmap、扩展/复数浮点、XML TDM、索引 sidecar、硬件驱动、尾部不完整 chunk 恢复、unfinished segment sentinel、跨段改变同一通道类型或端序、`name` 属性触发的对象重命名。这些输入返回错误。若同一 DAQmx 通道已有采样，而后续段修改 `NI_Scale[...]` 属性，`read_acquisition` 拒绝整个文件，不返回部分数据，也不把新缩放追溯用于旧 counts；无样本的首段不锁定缩放规则。`write_segments` 同样在采样后拒绝更改通道及对应组、文件的缩放规则；详情与回归场景见格式覆盖矩阵。读取兼容 npTDMS 1.10.0 的字符串长度标记 20，但仍读取并校验其 8 字节总大小；自身字符串索引写出标记 28。
 
 CSV 为数据交换文本，不执行电子表格公式转义；不可信数据导入电子表格时由宿主采用文本列策略。
 
@@ -151,11 +151,12 @@ moon build --target js --deny-warn
 python -m pip install numpy==2.3.5 npTDMS==1.10.0
 python scripts/differential.py
 python scripts/daqmx_differential.py
+python scripts/measurement_regression.py
 python scripts/cli_smoke.py
 python scripts/audit.py
 ```
 
-将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 43 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。npTDMS/numpy 仅为开发测试依赖。
+将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 50 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。另有跨段测量回归，覆盖混合通道、继承缩放写回、空首段、端序切换及共享缓冲区计数。npTDMS/numpy 仅为开发测试依赖。
 
 [CI](https://github.com/Lucaswang5777/moontdms/actions) 会运行四后端和四个工作流；实际状态以对应提交的绿色运行记录为准。[查重与选题记录](docs/competition/duplicate-check.md) 说明检索范围与邻近项目边界，不代表生态绝对唯一。
 

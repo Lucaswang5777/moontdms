@@ -81,17 +81,29 @@ fn value_to_json(v : Value) -> Json {
 }
 
 ///|
+fn decimal_text(j : Json, signed : Bool) -> String raise TdmsError {
+  let s = json_text(j)
+  let start = if signed && s.has_prefix("-") { 1 } else { 0 }
+  demand(s.length() > start, "expected decimal digits")
+  for i = start; i < s.length(); i = i + 1 {
+    let digit = s[i].to_int()
+    demand(digit >= 48 && digit <= 57, "expected decimal digits")
+  }
+  s
+}
+
+///|
 fn value_from_json(j : Json, kind : DataType) -> Value raise TdmsError {
   let value : Value = match kind {
     I8 | I16 | I32 | I64 => {
-      let s = json_text(j)
+      let s = decimal_text(j, true)
       let n = @string.parse_int64(s) catch {
         _ => raise Invalid("invalid signed integer string")
       }
       Signed(n)
     }
     U8 | U16 | U32 | U64 => {
-      let s = json_text(j)
+      let s = decimal_text(j, false)
       let n = @string.parse_uint64(s) catch {
         _ => raise Invalid("invalid unsigned integer string")
       }
@@ -99,7 +111,10 @@ fn value_from_json(j : Json, kind : DataType) -> Value raise TdmsError {
     }
     F32 | F64 =>
       match j {
-        Number(n, ..) => Real(n)
+        Number(n, ..) => {
+          demand(finite(n), "use a named string for nonfinite floats")
+          Real(n)
+        }
         String("NaN") => Real(0.0 / 0.0)
         String("Infinity") => Real(1.0 / 0.0)
         String("-Infinity") => Real(-1.0 / 0.0)
@@ -108,8 +123,8 @@ fn value_from_json(j : Json, kind : DataType) -> Value raise TdmsError {
     Text => Textual(json_text(j))
     Boolean => Logical(json_bool(j))
     Time => {
-      let seconds_text = json_text(json_field(j, "seconds"))
-      let fraction_text = json_text(json_field(j, "fractions"))
+      let seconds_text = decimal_text(json_field(j, "seconds"), true)
+      let fraction_text = decimal_text(json_field(j, "fractions"), false)
       let seconds = @string.parse_int64(seconds_text) catch {
         _ => raise Invalid("invalid timestamp seconds")
       }

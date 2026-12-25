@@ -83,47 +83,12 @@ pub fn Acquisition::write(
   limits~ : Limits = Limits::default(),
 ) -> Bytes raise TdmsError {
   self.validate(limits)
-  let base = Document::new()
-  let seen : Map[String, Bool] = Map([])
-  let mut samples = 0
-  for d in self.daqmx {
-    demand(!seen.contains(d.path.text()), "duplicate DAQmx channel")
-    seen[d.path.text()] = true
-    demand(
-      d.path.parts.length() == 2 && self.metadata.find(d.path) is Some(_),
-      "DAQmx channel missing metadata",
-    )
-    demand(
-      !d.scalers.is_empty() && d.scalers.length() <= limits.max_objects,
-      "DAQmx scaler count",
-    )
-    let ids : Map[UInt32, Bool] = Map([])
-    for s in d.scalers {
-      demand(!ids.contains(s.id), "duplicate DAQmx scaler id")
-      ids[s.id] = true
-      demand(
-        s.values.length() == d.scalers[0].values.length(),
-        "unequal DAQmx scaler lengths",
-      )
-      if s.values.length() > limits.max_samples - samples {
-        raise Budget("DAQmx output samples")
-      }
-      samples += s.values.length()
-    }
-  }
-  for o in self.metadata.objects {
-    if self.raw_channel(o.path) is None {
-      base.objects.push(o)
-    } else {
-      demand(
-        o.kind is None && o.values.is_empty(),
-        "DAQmx metadata contains ordinary samples",
-      )
-      base.objects.push(DataObject::new(o.path, properties=o.properties))
-    }
+  // One metadata/ordinary segment followed by one segment per DAQmx path.
+  if self.daqmx.length() >= limits.max_segments {
+    raise Budget("segments")
   }
   let out = Writer::new(false, limits)
-  out.append(write(base, big_endian~, limits~))
+  out.append(write(self.metadata, big_endian~, limits~))
   for d in self.daqmx {
     let meta = Writer::new(big_endian, limits)
     let raw = Writer::new(big_endian, limits)

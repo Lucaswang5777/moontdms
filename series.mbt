@@ -12,6 +12,7 @@ pub fn write_segments(
   }
   let types : Map[String, DataType] = Map([])
   let paths : Map[String, Bool] = Map([])
+  let history = ScaleHistory::new()
   let mut samples = 0
   let mut properties = 0
   let out = Writer::new(false, limits)
@@ -31,11 +32,20 @@ pub fn write_segments(
         raise Budget("property records across segments")
       }
       properties += obj.properties.length()
+      for p in obj.properties {
+        history.observe(obj.path, p)
+      }
       if obj.kind is Some(kind) {
         if types.get(key) is Some(old) {
           demand(old == kind, "channel data type changed")
         }
         types[key] = kind
+      }
+    }
+    // All metadata in this segment precedes its first sample, regardless of object order.
+    for obj in part.objects {
+      if !obj.values.is_empty() {
+        history.record(obj.path)
       }
     }
     out.append(

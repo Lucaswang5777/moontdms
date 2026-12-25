@@ -1,0 +1,104 @@
+"""Cross-segment measurement regressions. Build the JS CLI before running."""
+import csv
+import io
+import struct
+
+from daqmx_differential import call, fixture, linear, props, ref, reject, segment, text
+
+
+GROUP = "/'acq'"
+X = GROUP + "/'x'"
+D = GROUP + "/'d'"
+RAW = ['1', '2', '3']
+PHYSICAL = [3., 5., 7.]
+ORDINARY = {'NI_Scale[0]_Scale_Type': 'Linear', 'NI_Scale[0]_Linear_Slope': 2.,
+            'NI_Scale[0]_Linear_Y_Intercept': 1.}
+
+
+def values(result, path):
+    return next(o['values'] for o in result['objects'] if o['path'] == path)
+
+
+def parent(path, rules):
+    metadata = struct.pack('<I', 1) + text(path, '<') + struct.pack('<I', 0xffffffff)
+    return segment(metadata + props(rules, '<'), b'', toc=6)
+
+
+def ordinary(rules):
+    metadata = struct.pack('<I', 1) + text(X, '<') + struct.pack('<IIIQ', 20, 2, 1, 3)
+    return segment(metadata + props(rules, '<'), struct.pack('<hhh', 1, 2, 3), toc=14)
+
+
+def daq(big=False, samples=(1, 2, 3), rules=None):
+    if rules is None:
+        rules = linear(2., 1.)
+    raw = struct.pack(('>' if big else '<') + 'h' * len(samples), *samples)
+    return fixture([('d', [(3, 0, 0, 0)], rules)], [raw], [2], count=len(samples), big=big)
+
+
+def inheritance():
+    for path in (GROUP, '/'):
+        for explicit in (False, True):
+            for is_daq in (False, True):
+                rules = linear(2., 1.) if is_daq else dict(ORDINARY, NI_Number_Of_Scales=1)
+                if not explicit:
+                    del rules['NI_Number_Of_Scales']
+                blob = parent(path, rules) + (daq(rules={}) if is_daq else ordinary({}))
+                name = 'd' if is_daq else 'x'
+                assert list(ref(blob)['acq'][name][:]) == PHYSICAL
+                out = bytes.fromhex(call('physical', blob)['hex'])
+                assert list(ref(out)['acq'][name][:]) == PHYSICAL
+                assert values(call('physical', out), D if is_daq else X) == PHYSICAL
+        # A DAQmx channel with its own graph and a raw ordinary sibling.
+        mixed = parent(path, ORDINARY) + ordinary({}) + daq()
+        out = bytes.fromhex(call('select', mixed, paths=[X, D])['hex'])
+        assert values(call('decode', out), X) == RAW
+        assert values(call('physical', out), X) == PHYSICAL
+        reopened = ref(out)['acq']
+        assert list(reopened['d'][:]) == list(reopened['x'][:]) == PHYSICAL
+
+
+def default_read():
+    for rules in (ORDINARY, {'NI_Scale[0]_Scale_Type': 'Thermocouple'}):
+        for blob in (ordinary(rules) + daq(), daq() + ordinary(rules)):
+            decoded = call('decode', blob)
+            assert values(decoded, X) == RAW and values(decoded, D) == PHYSICAL
+            cropped = call('select', blob, paths=[X], start=1, end=3)
+            assert values(call('decode', bytes.fromhex(cropped['hex'])), X) == RAW[1:]
+            rows = list(csv.reader(io.StringIO(call('csv', blob)['csv'])))
+            assert [row[3] for row in rows if row[:2] == ['acq', 'x']] == RAW, rows
+            if rules == ORDINARY:
+                assert values(call('physical', blob), X) == PHYSICAL
+            else:
+                reject('physical', blob)
+
+
+def segment_transitions():
+    for first in (False, True):
+        for second in (False, True):
+            raw = struct.pack(('>' if second else '<') + 'hhh', 4, 5, 6)
+            for tail in (daq(second, (4, 5, 6)), segment(b'', raw, second, 136)):
+                blob = daq(first) + tail
+                if first != second:
+                    reject('raw', blob)
+                else:
+                    assert call('raw', blob)['daqmx'][0]['scalers'][0]['values'] == RAW + ['4', '5', '6']
+    empty = daq(samples=(), rules={}) + daq()
+    assert values(call('physical', empty), D) == list(ref(empty)['acq']['d'][:]) == PHYSICAL
+    reject('raw', daq(samples=(1,), rules={}) + daq())
+    # A shared buffer has one row count, even when one record specifies zero.
+    shared = fixture([('x', [(3, 0, 0, 0)], {}), ('d', [(3, 0, 2, 0)], {})],
+                     [struct.pack('<hhhh', 1, 2, 3, 4)], [4], count=2)
+    assert len(call('raw', shared)['daqmx']) == 2
+    for path in (X, D):
+        data = bytearray(shared)
+        index = data.index(text(path, '<'), 28) + len(text(path, '<'))
+        struct.pack_into('<Q', data, index + 12, 0)
+        reject('raw', data)
+
+
+if __name__ == '__main__':
+    inheritance()
+    default_read()
+    segment_transitions()
+    print('PASS measurement regressions: inherited graphs, mixed reads, empty headers, endian, shared buffers')

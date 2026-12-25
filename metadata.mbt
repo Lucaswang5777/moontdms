@@ -7,7 +7,62 @@ priv struct RawIndex {
 }
 
 ///|
+fn is_scale_property(name : String) -> Bool {
+  name.has_prefix("NI_Scale[") ||
+  name == "NI_Number_Of_Scales" ||
+  name == "NI_Scaling_Status"
+}
+
+///|
+/// The reader and multi-segment writer freeze the same rules, but only after
+/// actual samples. A zero-count index establishes a layout, not a measurement.
+priv struct ScaleHistory {
+  sampled : Map[String, Bool]
+  rules : Map[String, Map[String, Value]]
+}
+
+///|
+fn ScaleHistory::new() -> ScaleHistory {
+  { sampled: Map([]), rules: Map([]), }
+}
+
+///|
+fn ScaleHistory::record(
+  self : ScaleHistory,
+  path : ObjectPath,
+) -> Unit raise TdmsError {
+  self.sampled[path.text()] = true
+  self.sampled[ObjectPath::group(path.parts[0]).text()] = true
+  self.sampled["/"] = true
+}
+
+///|
+fn ScaleHistory::observe(
+  self : ScaleHistory,
+  path : ObjectPath,
+  p : Property,
+) -> Unit raise TdmsError {
+  if !is_scale_property(p.name) {
+    return
+  }
+  let key = path.text()
+  let props = match self.rules.get(key) {
+    Some(m) => m
+    None => {
+      let m : Map[String, Value] = Map([])
+      self.rules[key] = m
+      m
+    }
+  }
+  if self.sampled.contains(key) && props.get(p.name) != Some(p.value) {
+    raise Unsupported("scaling metadata changes after samples")
+  }
+  props[p.name] = p.value
+}
+
+///|
 priv struct ReadState {
+  history : ScaleHistory
   doc : Document
   daqmx : Array[DaqChannel?]
   by_path : Map[String, Int32]
@@ -22,6 +77,7 @@ priv struct ReadState {
 ///|
 fn ReadState::new() -> ReadState {
   {
+    history: ScaleHistory::new(),
     doc: Document::new(),
     daqmx: [],
     by_path: Map([]),
@@ -155,27 +211,7 @@ fn read_metadata(
         raise Unsupported("TDMS name-based object renaming")
       }
       let obj = state.doc.objects[i]
-      if (
-          p.name.has_prefix("NI_Scale[") ||
-          p.name == "NI_Number_Of_Scales" ||
-          p.name == "NI_Scaling_Status"
-        ) &&
-        obj.property(p.name) != Some(p.value) {
-        for j = 0; j < state.doc.objects.length(); j = j + 1 {
-          let channel = state.doc.objects[j]
-          let affected = path.parts.is_empty() ||
-            channel.path == path ||
-            (
-              path.parts.length() == 1 &&
-              channel.path.parts.length() == 2 &&
-              channel.path.parts[0] == path.parts[0]
-            )
-          if affected &&
-            (!channel.values.is_empty() || state.daqmx[j] is Some(_)) {
-            raise Unsupported("scaling metadata changes after samples")
-          }
-        }
-      }
+      state.history.observe(path, p)
       set_property(obj, p)
     }
   }
