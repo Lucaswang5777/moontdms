@@ -54,10 +54,16 @@ fn ScaleHistory::observe(
       m
     }
   }
-  if self.sampled.contains(key) && props.get(p.name) != Some(p.value) {
+  // Compare what the reader will actually recover from the wire. Real stores
+  // a Double even for F32 properties, which round on serialization.
+  let encoded = match (p.kind, p.value) {
+    (F32, Real(n)) => Real(Float::from_double(n).to_double())
+    _ => p.value
+  }
+  if self.sampled.contains(key) && props.get(p.name) != Some(encoded) {
     raise Unsupported("scaling metadata changes after samples")
   }
-  props[p.name] = p.value
+  props[p.name] = encoded
 }
 
 ///|

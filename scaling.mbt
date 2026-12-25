@@ -231,17 +231,89 @@ fn table_value(x : Double, xs : Array[Double], ys : Array[Double]) -> Double {
   if x == xs[lo] {
     return ys[lo]
   }
-  // Avoid overflowing either difference when endpoints straddle zero.
-  let span = xs[hi] - xs[lo]
-  let t = if span.is_inf() {
-    (x * 0.5 - xs[lo] * 0.5) / (xs[hi] * 0.5 - xs[lo] * 0.5)
-  } else {
-    (x - xs[lo]) / span
+  let left = ys[lo]
+  let right = ys[hi]
+  if left == right {
+    return left
   }
-  if (ys[lo] < 0.0) != (ys[hi] < 0.0) {
-    (1.0 - t) * ys[lo] + t * ys[hi]
+  if left == xs[lo] && right == xs[hi] {
+    return x
+  }
+  // Anchor at the nearer knot. Dividing the interval first can round the
+  // weight to 0 or 1 even when the change in the output is significant.
+  let span = xs[hi] - xs[lo]
+  let slope = (right - left) / span
+  let (base, delta) = if x - xs[lo] <= xs[hi] - x {
+    (left, x - xs[lo])
   } else {
-    ys[lo] + t * (ys[hi] - ys[lo])
+    (right, x - xs[hi])
+  }
+  let y = base + slope * delta
+  if finite(span) &&
+    finite(y) &&
+    slope.abs() >= 2.2250738585072014e-308 &&
+    y.abs() >= base.abs() * 0.5 {
+    return y.clamp(min=left.min(right), max=left.max(right))
+  }
+  // Overflow, very small slopes and cancellation near a zero crossing need
+  // more precision. The fallback operates solely on the five binary64 inputs.
+  table_exact(x, xs[lo], xs[hi], left, right)
+}
+
+///|
+// A finite Double is an integer multiple of 2^-1074 (at most 2098 bits).
+fn table_units(v : Double) -> @bigint.BigInt {
+  let bits = v.abs().reinterpret_as_uint64()
+  let exp = (bits >> 52).to_int()
+  let frac = bits & 0xfffffffffffffUL
+  let n = if exp == 0 {
+    @bigint.BigInt::from_uint64(frac)
+  } else {
+    @bigint.BigInt::from_uint64(frac | 0x10000000000000UL) << (exp - 1)
+  }
+  if v < 0.0 {
+    -n
+  } else {
+    n
+  }
+}
+
+///|
+fn table_exact(
+  x : Double,
+  a : Double,
+  b : Double,
+  ya : Double,
+  yb : Double,
+) -> Double {
+  let u = table_units(x)
+  let l = table_units(a)
+  let h = table_units(b)
+  let num = table_units(ya) * (h - u) + table_units(yb) * (u - l)
+  if num.is_zero() {
+    return 0.0
+  }
+  let mag = num.abs()
+  let den = h - l
+  // Round once, to 53 significant bits or to the subnormal grid.
+  let mut shift = (mag.bit_length() - den.bit_length() - 52).max(0)
+  if shift > 0 && mag < den << (shift + 52) {
+    shift -= 1
+  }
+  let unit = den << shift
+  let q = mag / unit
+  let twice = (mag - q * unit) << 1
+  let mut mantissa = q.to_uint64()
+  if twice > unit || (twice == unit && (mantissa & 1UL) == 1UL) {
+    mantissa += 1UL
+  }
+  // The implicit leading bit contributes one to the biased exponent; an
+  // additional carry from rounding propagates to the next exponent as well.
+  let y = ((shift.to_uint64() << 52) + mantissa).reinterpret_as_double()
+  if num.compare_int(0) < 0 {
+    -y
+  } else {
+    y
   }
 }
 
@@ -470,13 +542,16 @@ fn Acquisition::materialize(
           _ => self.metadata.find(ObjectPath::root())
         }
         if parent is Some(o) && declares_scale(o) {
+          // Inheritance selects a whole graph, never a union of properties.
+          // Check conflicting declarations before dropping inactive local keys.
+          ignore(scale_count(obj))
+          copy.properties.retain(p => !is_scale_property(p.name))
           for p in o.properties {
             if is_scale_property(p.name) {
-              if copy.properties.length() >= properties &&
-                copy.property(p.name) is None {
+              if copy.properties.length() >= properties {
                 raise Budget("properties")
               }
-              set_property(copy, p)
+              copy.properties.push(p)
             }
           }
         }

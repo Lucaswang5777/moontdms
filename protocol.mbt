@@ -35,9 +35,53 @@ fn json_array(j : Json) -> Array[Json] raise TdmsError {
 }
 
 ///|
+// The JSON parser already checked the syntax. A nonzero decimal is integral
+// only if its exponent cancels every fractional digit except trailing zeros.
+// Checking the Double alone admits both 0.99999999999999999 and 1e-999.
+fn integral_decimal(s : String) -> Bool {
+  let mut fraction = false
+  let mut places = 0
+  let mut zeros = 0
+  let mut nonzero = false
+  let mut exponent = false
+  let mut negative = false
+  let mut power = 0L
+  for c in s {
+    match c {
+      '.' => fraction = true
+      'e' | 'E' => exponent = true
+      '-' => negative = exponent
+      '+' => ()
+      _ =>
+        if exponent {
+          // Larger powers cannot be offset by any number of digits in s.
+          if power <= s.length().to_int64() {
+            power = power * 10L + (c.to_int() - 48).to_int64()
+          }
+        } else {
+          if fraction {
+            places += 1
+          }
+          if c == '0' {
+            zeros += 1
+          } else {
+            zeros = 0
+            nonzero = true
+          }
+        }
+    }
+  }
+  !nonzero ||
+  (if negative { -power } else { power }) >= (places - zeros).to_int64()
+}
+
+///|
 fn json_integer(j : Json) -> Int32 raise TdmsError {
   match j {
-    Number(n, ..) => {
+    Number(n, repr~) => {
+      if repr is Some(s) {
+        demand(integral_decimal(s), "expected exact integer")
+      }
       demand(
         finite(n) && n >= 0.0 && n <= 2147483647.0 && n == n.trunc(),
         "expected bounded nonnegative integer",
@@ -266,7 +310,11 @@ pub fn process_json(
     raise Budget("JSON request characters")
   }
   check_json_depth(text)
-  let request = @json.parse(text, reject_duplicate_keys=true) catch {
+  let request = @json.parse(
+    text,
+    reject_duplicate_keys=true,
+    preserve_number_repr=true,
+  ) catch {
     _ => raise Invalid("invalid JSON request")
   }
   demand(

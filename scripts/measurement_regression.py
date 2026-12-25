@@ -58,6 +58,27 @@ def inheritance():
         assert list(reopened['d'][:]) == list(reopened['x'][:]) == PHYSICAL
 
 
+def inherited_selection():
+    # The local properties do not define a graph. They must not become
+    # input edges or override the size of a graph moved from a parent.
+    graph = dict(ORDINARY, **{'NI_Scale[1]_Scale_Type': 'Linear',
+                             'NI_Scale[1]_Linear_Slope': 10.,
+                             'NI_Scale[1]_Linear_Y_Intercept': 0.})
+    edge = 'NI_Scale[1]_Linear_Input_Source'
+    for owner in (GROUP, '/'):
+        for big in (False, True):
+            for stale in ({edge: 0}, {edge: 1}, {'NI_Number_Of_Scales': 0}, {}):
+                blob = parent(owner, graph) + ordinary(dict(stale, unit_string='mV')) + daq(big)
+                assert values(call('physical', blob), X) == [10., 20., 30.]
+                cut = bytes.fromhex(call('select', blob, paths=[X], start=1, end=3, big_endian=big)['hex'])
+                assert values(call('decode', cut), X) == RAW[1:]
+                actual = values(call('physical', cut), X)
+                assert actual == [20., 30.], (owner, big, stale, actual)
+                channel = ref(cut)['acq']['x']
+                assert list(channel[:]) == [20., 30.]
+                assert channel.properties['unit_string'] == 'mV'
+
+
 def default_read():
     for rules in (ORDINARY, {'NI_Scale[0]_Scale_Type': 'Thermocouple'}):
         for blob in (ordinary(rules) + daq(), daq() + ordinary(rules)):
@@ -99,6 +120,7 @@ def segment_transitions():
 
 if __name__ == '__main__':
     inheritance()
+    inherited_selection()
     default_read()
     segment_transitions()
     print('PASS measurement regressions: inherited graphs, mixed reads, empty headers, endian, shared buffers')
