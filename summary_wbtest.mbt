@@ -57,3 +57,25 @@ test "mean retains small terms across cancellation and handles large constants" 
     },
   )
 }
+
+///|
+test "a small residual survives cancellation at several magnitudes" {
+  for
+    values in [
+      [Real(1.0e100), Real(1.0e50), Real(1.0), Real(-1.0e50), Real(-1.0e100)],
+      [Real(1.0), Real(1.0e50), Real(1.0e100), Real(-1.0e50), Real(-1.0e100)],
+    ] {
+    let s = DataObject::new(ObjectPath::channel("g", "c"), kind=F64, values~).summary()
+    assert_eq(s.mean, Some(0.2))
+  }
+}
+
+///|
+test "variance can be finite even when the unnormalized sum overflows" {
+  let s = DataObject::new(ObjectPath::channel("g", "c"), kind=F64, values=[
+    Real(-1.0e154),
+    Real(1.0e154),
+  ]).summary()
+  assert_eq(s.population_variance, Some(1.0e308))
+  assert_eq(s.rms, Some(1.0e154))
+}

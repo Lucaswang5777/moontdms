@@ -36,6 +36,43 @@ test "DAQmx independently assembled fixture preserves raw and physical crop" {
 }
 
 ///|
+test "metadata-only DAQmx indexes declare empty streams and constrain future layouts" {
+  let b = independent_daqmx_fixture()
+  let end = inspect(b)[0].raw_offset
+  let prefix = patch_uint(Bytes::makei(end, i => b[i]), 4, 134UL, 4)
+  let header = patch_uint(prefix, 12, (end - 28).to_uint64(), 8)
+  let path = ObjectPath::channel("acq", "voltage")
+  let empty = read_acquisition(header)
+  let channel = empty.raw_channel(path).unwrap()
+  assert_eq(channel.scalers, [{ id: 0U, kind: I16, values: [], }])
+  let crop = empty.select([path], start=0, end=0)
+  assert_eq(read_acquisition(crop.write()).daqmx, empty.daqmx)
+  for previous in [header, b] {
+    for
+      changed in [
+        patch_uint(header, 76, 2UL, 4),
+        patch_uint(header, 92, 1UL, 4),
+      ] {
+      let combined = Bytes::makei(previous.length() + changed.length(), i => {
+        if i < previous.length() {
+          previous[i]
+        } else {
+          changed[i - previous.length()]
+        }
+      })
+      assert_true(
+        try {
+          ignore(read_acquisition(combined))
+          false
+        } catch {
+          _ => true
+        },
+      )
+    }
+  }
+}
+
+///|
 test "physical rewrite explicitly suppresses a second NI scale" {
   let source = read_acquisition(independent_daqmx_fixture()).physical()
   let after = read_acquisition(write(source)).physical()
@@ -232,4 +269,64 @@ test "empty AdvancedAPI output keeps its raw scalar data type" {
     value: Unsigned(0UL),
   })
   assert_eq(source.physical().objects[0].kind, Some(I16))
+}
+
+///|
+test "numeric scales reject even empty time and text inputs but pass-through keeps types" {
+  for kind in [Time, Text] {
+    let c = DataObject::new(ObjectPath::channel("g", "x"), kind~, properties=[
+      {
+        name: "NI_Scale[0]_Scale_Type",
+        kind: Text,
+        value: Textual("AdvancedAPI"),
+      },
+      { name: "NI_Scale[1]_Scale_Type", kind: Text, value: Textual("Linear"), },
+      {
+        name: "NI_Scale[1]_Linear_Input_Source",
+        kind: U32,
+        value: Unsigned(0UL),
+      },
+      { name: "NI_Scale[1]_Linear_Slope", kind: F64, value: Real(1.0), },
+      { name: "NI_Scale[1]_Linear_Y_Intercept", kind: F64, value: Real(0.0), },
+    ])
+    let a = read_acquisition(write({ objects: [c], }))
+    assert_true(
+      try {
+        ignore(a.physical())
+        false
+      } catch {
+        Invalid(_) => true
+        _ => false
+      },
+    )
+    assert_eq(a.metadata.objects[0].kind, Some(kind))
+    a.metadata.objects[0].properties.retain(p => {
+      p.name.has_prefix("NI_Scale[0]")
+    })
+    assert_eq(a.physical().objects[0].kind, Some(kind))
+  }
+}
+
+///|
+test "shared calibration plans do not share values or outlive a physical call" {
+  let root = DataObject::new(ObjectPath::root(), properties=[
+    { name: "NI_Scale[0]_Scale_Type", kind: Text, value: Textual("Linear"), },
+    { name: "NI_Scale[0]_Linear_Slope", kind: F64, value: Real(2.0), },
+    { name: "NI_Scale[0]_Linear_Y_Intercept", kind: F64, value: Real(1.0), },
+  ])
+  let objects = Array::makei(128, i => {
+    DataObject::new(ObjectPath::channel("g", "c\{i}"), kind=I32, values=[
+      Signed(i.to_int64()),
+    ])
+  })
+  objects.push(root)
+  let a : Acquisition = { metadata: { objects, }, daqmx: [], }
+  let before = a.physical()
+  root.properties[1] = { ..root.properties[1], value: Real(-3.0), }
+  let after = a.physical()
+  for i = 0; i < 128; i = i + 1 {
+    assert_eq(before.objects[i].values, [Real(2.0 * i.to_double() + 1.0)])
+    assert_eq(after.objects[i].values, [Real(-3.0 * i.to_double() + 1.0)])
+    assert_eq(a.metadata.objects[i].values, [Signed(i.to_int64())])
+  }
 }

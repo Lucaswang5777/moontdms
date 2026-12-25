@@ -10,8 +10,12 @@ pub fn Acquisition::select(
   self.validate(limits)
   // Ordinary selection validates existence and carries root/group properties.
   let shadow = Document::new()
+  let channels : Map[String, DaqChannel] = Map([])
+  for d in self.daqmx {
+    channels[d.path.text()] = d
+  }
   for o in self.metadata.objects {
-    if self.raw_channel(o.path) is Some(d) {
+    if channels.get(o.path.text()) is Some(d) {
       demand(!d.scalers.is_empty(), "empty DAQmx scaler set")
       shadow.objects.push(
         DataObject::new(
@@ -28,7 +32,7 @@ pub fn Acquisition::select(
   let selected = shadow.select(paths, start~, end?, limits~)
   let streams : Array[DaqChannel] = []
   for o in selected.objects {
-    if self.raw_channel(o.path) is Some(d) {
+    if channels.get(o.path.text()) is Some(d) {
       let stop = end.unwrap_or(d.scalers[0].values.length())
       let scalers : Array[ScalerData] = []
       for s in d.scalers {

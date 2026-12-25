@@ -17,13 +17,31 @@ fn is_scale_property(name : String) -> Bool {
 /// The reader and multi-segment writer freeze the same rules, but only after
 /// actual samples. A zero-count index establishes a layout, not a measurement.
 priv struct ScaleHistory {
-  sampled : Map[String, Bool]
-  rules : Map[String, Map[String, Value]]
+  entries : Map[String, ScaleRules]
+}
+
+///|
+priv struct ScaleRules {
+  mut sampled : Bool
+  props : Map[String, Value]
 }
 
 ///|
 fn ScaleHistory::new() -> ScaleHistory {
-  { sampled: Map([]), rules: Map([]), }
+  { entries: Map([]), }
+}
+
+///|
+// Resolve a potentially long path once per metadata record, not per coefficient.
+fn ScaleHistory::entry(self : ScaleHistory, key : String) -> ScaleRules {
+  match self.entries.get(key) {
+    Some(rules) => rules
+    None => {
+      let rules : ScaleRules = { sampled: false, props: Map([]), }
+      self.entries[key] = rules
+      rules
+    }
+  }
 }
 
 ///|
@@ -31,28 +49,15 @@ fn ScaleHistory::record(
   self : ScaleHistory,
   path : ObjectPath,
 ) -> Unit raise TdmsError {
-  self.sampled[path.text()] = true
-  self.sampled[ObjectPath::group(path.parts[0]).text()] = true
-  self.sampled["/"] = true
+  self.entry(path.text()).sampled = true
+  self.entry(ObjectPath::group(path.parts[0]).text()).sampled = true
+  self.entry("/").sampled = true
 }
 
 ///|
-fn ScaleHistory::observe(
-  self : ScaleHistory,
-  path : ObjectPath,
-  p : Property,
-) -> Unit raise TdmsError {
+fn ScaleRules::observe(self : ScaleRules, p : Property) -> Unit raise TdmsError {
   if !is_scale_property(p.name) {
     return
-  }
-  let key = path.text()
-  let props = match self.rules.get(key) {
-    Some(m) => m
-    None => {
-      let m : Map[String, Value] = Map([])
-      self.rules[key] = m
-      m
-    }
   }
   // Compare what the reader will actually recover from the wire. Real stores
   // a Double even for F32 properties, which round on serialization.
@@ -60,10 +65,10 @@ fn ScaleHistory::observe(
     (F32, Real(n)) => Real(Float::from_double(n).to_double())
     _ => p.value
   }
-  if self.sampled.contains(key) && props.get(p.name) != Some(encoded) {
+  if self.sampled && self.props.get(p.name) != Some(encoded) {
     raise Unsupported("scaling metadata changes after samples")
   }
-  props[p.name] = encoded
+  self.props[p.name] = encoded
 }
 
 ///|
@@ -71,11 +76,14 @@ priv struct ReadState {
   history : ScaleHistory
   doc : Document
   daqmx : Array[DaqChannel?]
+  streams : Map[Int32, Map[UInt32, ScalerData]]
   by_path : Map[String, Int32]
   cache : Array[RawIndex?]
   enabled : Array[Bool]
   endian : Array[Bool?]
   active : Array[Int32]
+  listed : Map[Int32, Bool]
+  property_slots : Array[Map[String, Int32]]
   mut property_records : Int32
   mut samples : Int32
 }
@@ -86,11 +94,14 @@ fn ReadState::new() -> ReadState {
     history: ScaleHistory::new(),
     doc: Document::new(),
     daqmx: [],
+    streams: Map([]),
     by_path: Map([]),
     cache: [],
     enabled: [],
     endian: [],
     active: [],
+    listed: Map([]),
+    property_slots: [],
     property_records: 0,
     samples: 0,
   }
@@ -112,6 +123,7 @@ fn ReadState::object(
   let i = self.doc.objects.length()
   self.doc.objects.push(DataObject::new(path))
   self.by_path[key] = i
+  self.property_slots.push(Map([]))
   self.daqmx.push(None)
   self.cache.push(None)
   self.enabled.push(false)
@@ -137,6 +149,7 @@ fn read_index(r : Reader, length : UInt32) -> RawIndex raise TdmsError {
       demand(length == 28U || length == 20U, "invalid string raw index length")
       let n = r.bounded(8, r.limits.max_bytes, "string chunk bytes")
       let offsets = checked_product(count, 4, r.limits.max_bytes)
+      demand(count > 0 || n == 0, "string payload without entries")
       demand(n >= offsets, "string chunk smaller than offsets")
       n
     }
@@ -165,6 +178,7 @@ fn read_metadata(
   let new_list = flag(seg.toc, 4U)
   if new_list {
     state.active.clear()
+    state.listed.clear()
   }
   let seen : Map[Int32, Bool] = Map([])
   for record = 0; record < count; record = record + 1 {
@@ -172,7 +186,8 @@ fn read_metadata(
     let i = state.object(path, limits)
     demand(!seen.contains(i), "object repeated in segment metadata")
     seen[i] = true
-    if new_list || !state.active.contains(i) {
+    if !state.listed.contains(i) {
+      state.listed[i] = true
       state.active.push(i)
     }
     let marker = r.u32()
@@ -199,7 +214,13 @@ fn read_metadata(
           "channel raw representation changed",
         )
       }
-      obj.kind = if idx.daq is Some(_) { None } else { Some(idx.kind) }
+      if idx.daq is Some(layout) {
+        if marker != 0U {
+          state.register_daq(i, idx, layout)
+        }
+      } else {
+        obj.kind = Some(idx.kind)
+      }
       state.cache[i] = Some(idx)
       state.enabled[i] = true
     }
@@ -208,6 +229,7 @@ fn read_metadata(
       raise Budget("property records")
     }
     state.property_records += n
+    let rules = state.history.entry(path.text())
     let names : Map[String, Bool] = Map([])
     for prop = 0; prop < n; prop = prop + 1 {
       let p = read_property(r)
@@ -217,8 +239,16 @@ fn read_metadata(
         raise Unsupported("TDMS name-based object renaming")
       }
       let obj = state.doc.objects[i]
-      state.history.observe(path, p)
-      set_property(obj, p)
+      rules.observe(p)
+      // A later segment replaces the value in its first insertion slot.
+      let slots = state.property_slots[i]
+      match slots.get(p.name) {
+        Some(slot) => obj.properties[slot] = p
+        None => {
+          slots[p.name] = obj.properties.length()
+          obj.properties.push(p)
+        }
+      }
     }
   }
   demand(r.pos == r.end, "unconsumed metadata bytes")

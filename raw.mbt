@@ -51,6 +51,8 @@ fn read_contiguous(
   let channels : Array[(Int32, RawIndex)] = []
   let mut chunk_size = 0
   let mut sample_count = 0
+  let interleaved = flag(seg.toc, 32U)
+  let mut rows = -1
   for i in state.active {
     if !state.enabled[i] {
       continue
@@ -63,7 +65,21 @@ fn read_contiguous(
     )
     chunk_size += idx.size
     sample_count += idx.count
-    channels.push((i, idx))
+    // Check the full layout once, even for empty raw segments. Zero-count
+    // indexes occupy no bytes and must not multiply the repeated-chunk loop.
+    if interleaved {
+      if idx.kind == Text {
+        raise Unsupported("interleaved string channels")
+      }
+      demand(
+        rows < 0 || idx.count == rows,
+        "unequal interleaved channel lengths",
+      )
+      rows = idx.count
+    }
+    if idx.count > 0 {
+      channels.push((i, idx))
+    }
   }
   let raw_size = r.end - r.pos
   if chunk_size == 0 {
@@ -78,13 +94,13 @@ fn read_contiguous(
     limits.max_samples - state.samples,
   )
   state.samples += total
-  for (i, idx) in channels {
-    if chunks > 0 && idx.count > 0 {
+  for (i, _) in channels {
+    if chunks > 0 && state.doc.objects[i].values.is_empty() {
       state.history.record(state.doc.objects[i].path)
     }
   }
   for chunk = 0; chunk < chunks; chunk = chunk + 1 {
-    if flag(seg.toc, 32U) {
+    if interleaved {
       read_interleaved(r, channels, state)
       continue
     }

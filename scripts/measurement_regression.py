@@ -118,6 +118,28 @@ def segment_transitions():
         reject('raw', data)
 
 
+def metadata_only_indexes():
+    for big in (False, True):
+        e = '>' if big else '<'
+        for typed in (False, True):
+            record = ('d', [(3, 0, 0, 0)], {}, 2) if typed else ('d', [(3, 0, 0, 0)], linear())
+            data = fixture([record], [b''], [2], count=2, big=big)
+            header = data[:4] + struct.pack('<I', 134 + (64 if big else 0)) + data[8:]
+            cut = bytes.fromhex(call('crop_raw', header, paths=[D], start=0, end=0)['hex'])
+            for src in (header, cut):
+                c = ref(src)['acq']['d']
+                raw = c.raw_data if typed else c.raw_scaler_data[0]
+                assert len(raw) == 0 and raw.dtype.kind == 'i' and raw.dtype.itemsize == 2
+                stream = call('raw', src)['daqmx'][0]['scalers'][0]
+                assert stream['values'] == [] and stream['type'] == 2
+                assert values(call('decode', src), D) == []
+            tail = segment(b'', struct.pack(e+'hh', -7, 12), big, 136)
+            assert call('raw', header + tail)['daqmx'][0]['scalers'][0]['values'] == ['-7', '12']
+            changed = fixture([('d', [(5, 0, 0, 0)], {}, 3)], [struct.pack(e+'ii', 1, 2)],
+                              [4], count=2, big=big)
+            reject('raw', header + changed)
+
+
 def metadata_edges():
     for big in (False, True):
         e = '>' if big else '<'
@@ -145,6 +167,7 @@ if __name__ == '__main__':
     inherited_selection()
     default_read()
     segment_transitions()
+    metadata_only_indexes()
     metadata_edges()
     print('PASS metadata regressions: NUL, duplicate names and paths, raw and physical waveform counts')
     print('PASS measurement regressions: inherited graphs, mixed reads, empty headers, endian, shared buffers')

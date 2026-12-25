@@ -85,6 +85,10 @@ fn Reader::string(self : Reader) -> String raise TdmsError {
   // The length includes an optional terminator. Consume it before decoding,
   // keeping embedded zeros and the separate raw string offset table intact.
   let payload = if size > 0 && b[size - 1] == b'\x00' {
+    demand(
+      size == 1 || b[size - 2] != b'\x00',
+      "ambiguous metadata terminators",
+    )
     Bytes::makei(size - 1, i => b[i])
   } else {
     b

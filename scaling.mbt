@@ -10,8 +10,11 @@ priv enum ScaleOp {
 }
 
 ///|
-fn scale_number(obj : DataObject, key : String) -> Double raise TdmsError {
-  let v = match obj.property(key) {
+fn scale_number(
+  obj : Map[String, Value],
+  key : String,
+) -> Double raise TdmsError {
+  let v = match obj.get(key) {
     Some(v) => v.as_double()
     None => raise Invalid("missing scale property: " + key)
   }
@@ -21,11 +24,11 @@ fn scale_number(obj : DataObject, key : String) -> Double raise TdmsError {
 
 ///|
 fn scale_uint(
-  obj : DataObject,
+  obj : Map[String, Value],
   key : String,
   fallback : UInt32?,
 ) -> UInt32 raise TdmsError {
-  let v = match obj.property(key) {
+  let v = match obj.get(key) {
     Some(v) => v.as_double()
     None =>
       match fallback {
@@ -41,21 +44,18 @@ fn scale_uint(
 }
 
 ///|
-fn scale_count(obj : DataObject) -> Int32 raise TdmsError {
-  if obj.property("NI_Scaling_Status") == Some(Textual("scaled")) {
-    return 0
-  }
+fn scale_count(obj : Map[String, Value]) -> Int32 raise TdmsError {
   let mut inferred = 0
-  for p in obj.properties {
-    if p.name.has_prefix("NI_Scale[") && p.name.has_suffix("]_Scale_Type") {
-      let pieces = p.name.split("[").to_array()
+  for name, _ in obj {
+    if name.has_prefix("NI_Scale[") && name.has_suffix("]_Scale_Type") {
+      let pieces = name.split("[").to_array()
       let pieces = pieces[1].split("]").to_array()
       let n = @string.parse_int(pieces[0]) catch {
         _ => raise Invalid("invalid scale property index")
       }
       demand(n >= 0 && n < 128, "scale index exceeds graph bound")
       demand(
-        p.name == "NI_Scale[\{n}]_Scale_Type",
+        name == "NI_Scale[\{n}]_Scale_Type",
         "noncanonical scale property index",
       )
       inferred = if inferred > n { inferred } else { n + 1 }
@@ -74,38 +74,37 @@ fn scale_count(obj : DataObject) -> Int32 raise TdmsError {
 }
 
 ///|
-fn scale_owner(
-  doc : Document,
-  channel : DataObject,
-) -> DataObject? raise TdmsError {
-  if scale_count(channel) > 0 {
-    return Some(channel)
+// Plans depend only on the declaring object's properties. Keep the cache
+// local to one materialization: callers can edit the arrays between calls.
+fn inherited_plan(
+  owner : DataObject,
+  cache : Map[String, Array[ScaleOp]],
+) -> Array[ScaleOp] raise TdmsError {
+  let key = owner.path.text()
+  if cache.get(key) is Some(plan) {
+    return plan
   }
-  if channel.property("NI_Scaling_Status") == Some(Textual("scaled")) {
-    return None
-  }
-  if channel.path.parts.length() == 2 {
-    let group : ObjectPath = { parts: [channel.path.parts[0]], }
-    if doc.find(group) is Some(g) {
-      if scale_count(g) > 0 {
-        return Some(g)
-      }
-    }
-  }
-  if doc.find({ parts: [], }) is Some(root) {
-    if scale_count(root) > 0 {
-      return Some(root)
-    }
-  }
-  None
+  let plan = scale_plan(owner)
+  cache[key] = plan
+  plan
 }
 
 ///|
-fn scale_plan(owner : DataObject) -> Array[ScaleOp] raise TdmsError {
+fn scale_plan(obj : DataObject) -> Array[ScaleOp] raise TdmsError {
+  if obj.property("NI_Scaling_Status") == Some(Textual("scaled")) {
+    return []
+  }
+  let owner : Map[String, Value] = Map([])
+  for p in obj.properties {
+    if is_scale_property(p.name) {
+      owner[p.name] = p.value
+    }
+  }
+  let count = scale_count(owner)
   let plan : Array[ScaleOp] = []
-  for i = 0; i < scale_count(owner); i = i + 1 {
+  for i = 0; i < count; i = i + 1 {
     let prefix = "NI_Scale[\{i}]_"
-    let kind = owner.property(prefix + "Scale_Type")
+    let kind = owner.get(prefix + "Scale_Type")
     let op : ScaleOp = match kind {
       None => Scaler(i.reinterpret_as_uint())
       Some(Textual(t)) => {
@@ -378,6 +377,24 @@ fn compute_scales(
           cache[id.reinterpret_as_int()].unwrap()
         }
       }
+      // An empty stream still has an input type. Do not let an empty map
+      // turn text or timestamps into a successful numeric conversion.
+      if !(op is Pass(_)) {
+        for id in op.inputs() {
+          let kind = if id == 0xffffffffU {
+            match daq {
+              Some(d) => d.native_type
+              None => obj.kind
+            }
+          } else {
+            kinds[id.reinterpret_as_int()]
+          }
+          demand(
+            kind != Some(Text) && kind != Some(Time),
+            "channel is not numeric",
+          )
+        }
+      }
       let values = match op {
         Scaler(id) => {
           let d = match daq {
@@ -490,7 +507,25 @@ fn Acquisition::materialize(
   let mut remaining = limits.max_samples
   let mut properties = limits.max_properties
   let daq_groups : Map[String, Bool] = Map([])
+  let channels : Map[String, DaqChannel] = Map([])
+  let groups : Map[String, DataObject] = Map([])
+  let plans : Map[String, Array[ScaleOp]] = Map([])
+  let mut root : DataObject? = None
+  let parent_rules : Map[String, Array[Property]] = Map([])
+  for obj in self.metadata.objects {
+    if !scale_ordinary && obj.path.parts.length() < 2 && declares_scale(obj) {
+      parent_rules[obj.path.text()] = obj.properties.filter(p => {
+        is_scale_property(p.name)
+      })
+    }
+    match obj.path.parts {
+      [] => root = Some(obj)
+      [name] => groups[name] = obj
+      _ => ()
+    }
+  }
   for d in self.daqmx {
+    channels[d.path.text()] = d
     daq_groups[d.path.parts[0]] = true
   }
   for obj in self.metadata.objects {
@@ -506,11 +541,18 @@ fn Acquisition::materialize(
         mark_scaled(copy)
       }
     } else {
-      let daq = self.raw_channel(obj.path)
+      let daq = channels.get(obj.path.text())
+      let group = groups.get(obj.path.parts[0])
       if daq is Some(_) || scale_ordinary {
-        let plan = match scale_owner(self.metadata, obj) {
-          Some(o) => scale_plan(o)
-          None => []
+        let mut plan = scale_plan(obj)
+        if plan.is_empty() &&
+          obj.property("NI_Scaling_Status") != Some(Textual("scaled")) {
+          if group is Some(g) {
+            plan = inherited_plan(g, plans)
+          }
+          if plan.is_empty() && root is Some(file) {
+            plan = inherited_plan(file, plans)
+          }
         }
         // All graph operations preserve length. Reserve all nodes before allocating.
         let count = match daq {
@@ -531,28 +573,29 @@ fn Acquisition::materialize(
         obj.property("NI_Scaling_Status") != Some(Textual("scaled")) {
         // A mixed default read must keep ordinary counts raw. Preserve their
         // inherited graph locally only if the same parent is being neutralized.
-        let group = self.metadata.find(ObjectPath::group(obj.path.parts[0]))
-        let parent = match group {
-          Some(g) if declares_scale(g) =>
+        let group_rules = match group {
+          Some(g) => parent_rules.get(g.path.text())
+          None => None
+        }
+        let inherited = match group_rules {
+          Some(_) =>
             if daq_groups.contains(obj.path.parts[0]) {
-              Some(g)
+              group_rules
             } else {
               None
             }
-          _ => self.metadata.find(ObjectPath::root())
+          None => parent_rules.get("/")
         }
-        if parent is Some(o) && declares_scale(o) {
+        if inherited is Some(rules) {
           // Inheritance selects a whole graph, never a union of properties.
           // Check conflicting declarations before dropping inactive local keys.
-          ignore(scale_count(obj))
+          ignore(scale_plan(obj))
           copy.properties.retain(p => !is_scale_property(p.name))
-          for p in o.properties {
-            if is_scale_property(p.name) {
-              if copy.properties.length() >= properties {
-                raise Budget("properties")
-              }
-              copy.properties.push(p)
+          for p in rules {
+            if copy.properties.length() >= properties {
+              raise Budget("properties")
             }
+            copy.properties.push(p)
           }
         }
       }

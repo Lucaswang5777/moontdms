@@ -32,7 +32,6 @@ pub fn Document::select(
     demand(path.parts.length() == 2, "selection requires channel paths")
     let key = path.text()
     demand(!selected.contains(key), "duplicate selected channel")
-    demand(self.find(path) is Some(_), "selected channel does not exist")
     selected[key] = true
     groups[path.parts[0]] = true
   }
@@ -42,6 +41,7 @@ pub fn Document::select(
       if !selected.contains(obj.path.text()) {
         continue
       }
+      selected.remove(obj.path.text())
       let stop = end.unwrap_or(obj.values.length())
       let copy = copy_object(obj, start, stop)
       if start != 0 || stop != obj.values.length() {
@@ -85,6 +85,7 @@ pub fn Document::select(
       result.objects.push(copy_object(obj, 0, 0))
     }
   }
+  demand(selected.is_empty(), "selected channel does not exist")
   result.validate(limits)
   result
 }

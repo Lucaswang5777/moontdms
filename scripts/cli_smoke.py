@@ -47,6 +47,11 @@ def main():
         {'protocol':'moontdms/1','op':'encode','objects':[{'path':"/'g'/'c'",'type':8,'values':[9007199254740993]}]},
     ]
     for fields in failures: request(fields, ok=False)
-    print(json.dumps({'status':'pass', 'successful_operations':7, 'rejected_requests':len(failures)}))
+    for args in ([], ['{}', '{}']):
+        run = subprocess.run(['node', str(PROGRAM), *args], cwd=ROOT, capture_output=True, timeout=20)
+        assert run.returncode != 0
+        message = json.loads(run.stdout)['error']
+        assert isinstance(message, str) and 'argument' in message
+    print(json.dumps({'status':'pass', 'successful_operations':7, 'rejected_requests':len(failures), 'invalid_argument_counts':2}))
 
 if __name__ == '__main__': main()

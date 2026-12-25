@@ -31,8 +31,9 @@ pub fn write_segments(
         raise Budget("property records across segments")
       }
       properties += obj.properties.length()
+      let rules = history.entry(key)
       for p in obj.properties {
-        history.observe(obj.path, p)
+        rules.observe(p)
       }
       if obj.kind is Some(kind) {
         if types.get(key) is Some(old) {

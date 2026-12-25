@@ -428,3 +428,205 @@ test "JSON and CSV preserve the sign of a floating zero" {
   assert_eq(v.text(), "-0.0")
   assert_false(negative_zero(0.0))
 }
+
+///|
+test "time conversion retains the last binary ticks before Unix epoch" {
+  for delta in [1UL, 15UL, 511UL, 1025UL, 8193UL] {
+    let before : Timestamp = {
+      seconds: 2082844799L,
+      fractions: 18446744073709551615UL - delta + 1UL,
+    }
+    let after : Timestamp = { seconds: 2082844800L, fractions: delta, }
+    assert_eq(
+      before.unix_seconds(),
+      -delta.to_double() / 18446744073709551616.0,
+    )
+    assert_eq(after.unix_seconds(), -before.unix_seconds())
+  }
+  assert_eq(
+    Timestamp::{ seconds: 2082844799L, fractions: 0UL, }.unix_seconds(),
+    -1.0,
+  )
+}
+
+///|
+test "standalone summaries require an actual channel" {
+  for
+    path in [
+      ObjectPath::root(),
+      ObjectPath::group("g"),
+      ObjectPath::channel("", "x"),
+      ObjectPath::channel("g", ""),
+    ] {
+    let o = DataObject::new(path, kind=I8, values=[Signed(2L)])
+    assert_true(
+      try {
+        ignore(o.summary())
+        false
+      } catch {
+        Invalid(_) => true
+        _ => false
+      },
+    )
+  }
+}
+
+///|
+test "standalone waveforms reject invalid channel and ambiguous timing" {
+  let dt : Property = { name: "wf_increment", kind: F64, value: Real(0.25), }
+  let ch = ObjectPath::channel("g", "x")
+  for
+    obj in [
+      DataObject::new(ObjectPath::channel("g", ""), properties=[dt]),
+      DataObject::new(ch, properties=[dt, { ..dt, value: Real(1.0), }]),
+      DataObject::new(ch, properties=[{ ..dt, kind: Text, }]),
+      DataObject::new(ch, properties=[
+        dt,
+        { name: "wf_start_offset", kind: I8, value: Signed(128L), },
+      ]),
+    ] {
+    assert_true(
+      try {
+        ignore(obj.waveform())
+        false
+      } catch {
+        Invalid(_) => true
+        _ => false
+      },
+    )
+  }
+}
+
+///|
+test "reject ambiguous repeated metadata terminators before returning a document" {
+  for big in [true, false] {
+    for key in [true, false] {
+      let w = Writer::new(big, Limits::default())
+      w.uint(1UL, 4)
+      w.string("/")
+      w.uint(0xffffffffUL, 4)
+      w.uint(1UL, 4)
+      w.string(
+        if key {
+          "NI_Scaling_Status\u0000\u0000"
+        } else {
+          "NI_Scaling_Status"
+        },
+      )
+      w.uint(32UL, 4)
+      w.string(if key { "scaled" } else { "scaled\u0000\u0000" })
+      let b = daq_segment(w.finish(), b"", big, Limits::default())
+      assert_true(rejected(b))
+      assert_true(
+        try {
+          ignore(read_acquisition(b))
+          false
+        } catch {
+          Invalid(_) => true
+          _ => false
+        },
+      )
+    }
+  }
+}
+
+///|
+test "metadata rejects impossible string extent and invalid empty interleaving" {
+  let c = DataObject::new(ObjectPath::channel("g", "c"), kind=Text)
+  let blob = write({ objects: [c], })
+  // First object's 8-byte path, fixed 20-byte index, then payload size.
+  assert_true(rejected(patch_uint(blob, 64, 1UL, 8)))
+  assert_true(rejected(patch_uint(blob, 4, 46UL, 4)))
+}
+
+///|
+test "long scale owner keys keep distinct history for many coefficients and late updates" {
+  let group = String::from_array(Array::make(8192, 'g'))
+  let make = fn(name : String) {
+    DataObject::new(
+      ObjectPath::channel(group, name),
+      kind=I16,
+      values=[Signed(1L)],
+      properties=Array::makei(1024, i => {
+        name: "NI_Scale[0]_Table_Scaled_Values[\{i}]",
+        kind: I32,
+        value: Signed(i.to_int64()),
+      }),
+    )
+  }
+  let first : Document = { objects: [make("one")], }
+  let second : Document = { objects: [make("one"), make("two")], }
+  let changed : Property = {
+    ..second.objects[1].properties[1023],
+    value: Signed(-1L),
+  }
+  second.objects[1].properties[1023] = changed
+  let combined = read(write_segments([first, second]))
+  assert_eq(combined.objects[0].values, [Signed(1L), Signed(1L)])
+  assert_eq(
+    combined.find(second.objects[1].path).unwrap().properties[1023],
+    changed,
+  )
+  second.objects[0].properties[1023] = changed
+  assert_true(
+    try {
+      ignore(write_segments([first, second]))
+      false
+    } catch {
+      Unsupported(_) => true
+      _ => false
+    },
+  )
+  let w = Writer::new(false, Limits::default())
+  w.append(write(first))
+  w.append(write(second))
+  assert_true(rejected(w.finish()))
+}
+
+///|
+test "many metadata overrides keep insertion order and count all records" {
+  let path = ObjectPath::channel("g", "c")
+  let attrs : Array[Property] = Array::makei(2048, i => {
+    name: "key\{i}",
+    kind: I32,
+    value: Signed(i.to_int64()),
+  })
+  let later : Array[Property] = Array::makei(2048, i => {
+    name: "key\{2047-i}",
+    kind: I32,
+    value: Signed(-i.to_int64()),
+  })
+  let blob = write_segments([
+    { objects: [DataObject::new(path, properties=attrs)], },
+    { objects: [DataObject::new(path, properties=later)], },
+  ])
+  let properties = read(blob).find(path).unwrap().properties
+  assert_eq(properties.length(), 2048)
+  for i = 0; i < 2048; i = i + 1 {
+    assert_eq(properties[i], later[2047 - i])
+  }
+  assert_true(
+    rejected(blob, limits={ ..Limits::default(), max_properties: 4095, }),
+  )
+}
+
+///|
+test "repeated contiguous chunks skip empty channels but interleaved counts still agree" {
+  let objects = Array::makei(512, i => {
+    DataObject::new(ObjectPath::channel("g", "c\{i}"), kind=I8)
+  })
+  objects[127].values.push(Signed(42L))
+  let blob = write({ objects, })
+  let bytes = Bytes::makei(blob.length() + 4095, i => {
+    if i < blob.length() {
+      blob[i]
+    } else {
+      b'\x2a'
+    }
+  })
+  let full = patch_uint(bytes, 12, (bytes.length() - 28).to_uint64(), 8)
+  let found = read(full)
+  assert_eq(found.objects[127].values, Array::make(4096, Signed(42L)))
+  assert_eq(found.objects[128].values.length(), 0)
+  assert_true(rejected(patch_uint(full, 4, 46UL, 4)))
+}

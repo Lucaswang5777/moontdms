@@ -4,16 +4,7 @@ fn read_interleaved(
   channels : Array[(Int32, RawIndex)],
   state : ReadState,
 ) -> Unit raise TdmsError {
-  if channels.is_empty() {
-    return
-  }
   let count = channels[0].1.count
-  for (_, idx) in channels {
-    if idx.kind == Text {
-      raise Unsupported("interleaved string channels")
-    }
-    demand(idx.count == count, "unequal interleaved channel lengths")
-  }
   for row = 0; row < count; row = row + 1 {
     for (i, idx) in channels {
       state.doc.objects[i].values.push(r.scalar(idx.kind))

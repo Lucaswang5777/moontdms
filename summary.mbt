@@ -12,7 +12,30 @@ pub(all) struct Summary {
 }
 
 ///|
+// Keep non-overlapping rounding residuals instead of losing small values
+// when the running compensation itself undergoes cancellation.
+fn accumulate(parts : Array[Double], value : Double) -> Unit {
+  let mut x = value
+  let mut used = 0
+  for i = 0; i < parts.length(); i = i + 1 {
+    let y = parts[i]
+    let sum = x + y
+    let error = if x.abs() >= y.abs() { y - (sum - x) } else { x - (sum - y) }
+    if error != 0.0 {
+      parts[used] = error
+      used += 1
+    }
+    x = sum
+  }
+  while parts.length() > used {
+    ignore(parts.pop())
+  }
+  parts.push(x)
+}
+
+///|
 pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
+  self.path.require_channel()
   demand(
     self.kind is Some(k) && k != Text && k != Time,
     "summary requires a numeric channel",
@@ -20,8 +43,7 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
   let mut n = 0
   let mut lo = 1.0 / 0.0
   let mut hi = -(1.0 / 0.0)
-  let mut sum = 0.0
-  let mut compensation = 0.0
+  let parts : Array[Double] = []
   let mut scale = 0.0
   let mut squares = 0.0
   let kind = self.kind.unwrap()
@@ -38,13 +60,9 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
     if x > hi {
       hi = x
     }
-    let next = sum + x
-    compensation += if sum.abs() >= x.abs() {
-      sum - next + x
-    } else {
-      x - next + sum
+    if parts.is_empty() || finite(parts[parts.length() - 1]) {
+      accumulate(parts, x)
     }
-    sum = next
     let magnitude = x.abs()
     if magnitude > 0.0 {
       if scale < magnitude {
@@ -58,26 +76,44 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
     }
   }
   let has = n > 0
-  let mean = if lo < hi { (sum + compensation) / n.to_double() } else { lo }
-  let mut squared_deviations = 0.0
+  let mut sum = 0.0
+  for part in parts {
+    sum += part
+  }
+  let mean = if lo < hi { sum / n.to_double() } else { lo }
+  let mut variance = 0.0
   if lo < hi {
     demand(finite(mean), "numeric summary overflow")
-    let mut residual = 0.0
+    parts.clear()
     for value in self.values {
       let sample = value.as_double()
       if finite(sample) {
-        residual += sample - mean
+        accumulate(parts, sample - mean)
       }
+    }
+    let mut residual = 0.0
+    for part in parts {
+      residual += part
     }
     let offset = residual / n.to_double()
+    // Normalize first: the sum of squared deviations may overflow even
+    // when the population variance is finite.
+    let extent = (hi - mean - offset).abs().max((lo - mean - offset).abs())
+    demand(finite(extent) && extent > 0.0, "numeric summary overflow")
+    parts.clear()
     for value in self.values {
       let sample = value.as_double()
       if finite(sample) {
-        let deviation = sample - mean - offset
-        squared_deviations += deviation * deviation
+        let deviation = (sample - mean - offset) / extent
+        accumulate(parts, deviation * deviation)
       }
     }
-    demand(finite(squared_deviations), "numeric summary overflow")
+    let mut normalized = 0.0
+    for part in parts {
+      normalized += part
+    }
+    variance = normalized / n.to_double() * extent * extent
+    demand(finite(variance), "numeric summary overflow")
   }
   {
     total: self.values.length(),
@@ -99,7 +135,7 @@ pub fn DataObject::summary(self : DataObject) -> Summary raise TdmsError {
       None
     },
     population_variance: if has {
-      Some(squared_deviations / n.to_double())
+      Some(variance)
     } else {
       None
     },

@@ -9,7 +9,17 @@ pub(all) struct WaveformAxis {
 
 ///|
 pub fn DataObject::waveform(self : DataObject) -> WaveformAxis raise TdmsError {
-  demand(self.path.parts.length() == 2, "waveform requires a channel")
+  self.path.require_channel()
+  let seen : Map[String, Bool] = Map([])
+  for p in self.properties {
+    if p.name == "wf_increment" ||
+      p.name == "wf_start_time" ||
+      p.name == "wf_start_offset" {
+      demand(!seen.contains(p.name), "duplicate waveform property")
+      seen[p.name] = true
+      p.value.validate(p.kind)
+    }
+  }
   let increment = match self.property("wf_increment") {
     Some(v) => v.as_double()
     None => raise Invalid("waveform increment is missing")
@@ -73,7 +83,11 @@ pub fn WaveformAxis::values(
 
 ///|
 pub fn Timestamp::unix_seconds(self : Timestamp) -> Double {
-  // Approximate conversion only; the original integer fields remain exact.
+  // Near zero, subtract in integer ticks before rounding the fraction to Double.
+  if self.seconds == 2082844799L && self.fractions != 0UL {
+    let ticks = 18446744073709551615UL - self.fractions + 1UL
+    return -ticks.to_double() / 18446744073709551616.0
+  }
   self.seconds.to_double() -
   2082844800.0 +
   self.fractions.to_double() / 18446744073709551616.0

@@ -153,6 +153,54 @@ fn read_daq_index(r : Reader, marker : UInt32) -> RawIndex raise TdmsError {
 }
 
 ///|
+// The index declares stream identity even if this segment has no raw data.
+fn ReadState::register_daq(
+  self : ReadState,
+  i : Int32,
+  idx : RawIndex,
+  layout : DaqIndex,
+) -> Unit raise TdmsError {
+  let path = self.doc.objects[i].path
+  let target = match self.daqmx[i] {
+    Some(c) => c
+    None => {
+      let c : DaqChannel = {
+        path,
+        native_type: if layout.raw_type {
+          None
+        } else {
+          Some(idx.kind)
+        },
+        scalers: layout.scalers.map(s => { id: s.id, kind: s.kind, values: [], }),
+      }
+      self.daqmx[i] = Some(c)
+      let streams : Map[UInt32, ScalerData] = Map([])
+      for stream in c.scalers {
+        streams[stream.id] = stream
+      }
+      self.streams[i] = streams
+      c
+    }
+  }
+  demand(
+    target.native_type == (if layout.raw_type { None } else { Some(idx.kind) }),
+    "DAQmx channel type changed",
+  )
+  demand(
+    target.scalers.length() == layout.scalers.length(),
+    "DAQmx scaler set changed",
+  )
+  let streams = self.streams.get(i).unwrap()
+  for s in layout.scalers {
+    let stream = match streams.get(s.id) {
+      Some(t) => t
+      None => raise Invalid("DAQmx scaler id changed")
+    }
+    demand(stream.kind == s.kind, "DAQmx scaler type changed")
+  }
+}
+
+///|
 fn read_daq_raw(
   bytes : Bytes,
   seg : SegmentInfo,
@@ -205,50 +253,23 @@ fn read_daq_raw(
   for (i, idx) in channels {
     let layout = idx.daq.unwrap()
     let path = state.doc.objects[i].path
-    if chunks > 0 && idx.count > 0 {
+    if chunks > 0 &&
+      idx.count > 0 &&
+      state.daqmx[i].unwrap().scalers[0].values.is_empty() {
       state.history.record(path)
     }
-    let target = match state.daqmx[i] {
-      Some(c) => c
-      None => {
-        let c : DaqChannel = {
-          path,
-          native_type: if layout.raw_type {
-            None
-          } else {
-            Some(idx.kind)
-          },
-          scalers: layout.scalers.map(s => {
-            id: s.id,
-            kind: s.kind,
-            values: [],
-          }),
-        }
-        state.daqmx[i] = Some(c)
-        c
-      }
-    }
-    demand(
-      target.native_type ==
-      (if layout.raw_type { None } else { Some(idx.kind) }),
-      "DAQmx channel type changed",
-    )
-    demand(
-      target.scalers.length() == layout.scalers.length(),
-      "DAQmx scaler set changed",
-    )
+    let streams = state.streams.get(i).unwrap()
     for s in layout.scalers {
-      let stream = match target.scalers.iter().find_first(t => t.id == s.id) {
-        Some(t) => t
-        None => raise Invalid("DAQmx scaler id changed")
-      }
-      demand(stream.kind == s.kind, "DAQmx scaler type changed")
+      let stream = streams.get(s.id).unwrap()
       let n = checked_product(
         chunks,
         idx.count,
         limits.max_samples - state.samples,
       )
       state.samples += n
+      if n == 0 {
+        continue
+      }
       for ch = 0; ch < chunks; ch = ch + 1 {
         for row = 0; row < idx.count; row = row + 1 {
           let pos = seg.raw_offset +
@@ -331,14 +352,16 @@ fn Acquisition::validate(
 ) -> Unit raise TdmsError {
   self.metadata.validate(limits)
   let mut samples = 0
+  let objects : Map[String, DataObject] = Map([])
   for o in self.metadata.objects {
+    objects[o.path.text()] = o
     samples += o.values.length()
   }
   let paths : Map[String, Bool] = Map([])
   for d in self.daqmx {
     demand(!paths.contains(d.path.text()), "duplicate DAQmx channel")
     paths[d.path.text()] = true
-    let obj = match self.metadata.find(d.path) {
+    let obj = match objects.get(d.path.text()) {
       Some(o) => o
       None => raise Invalid("DAQmx metadata missing")
     }

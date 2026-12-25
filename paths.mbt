@@ -20,6 +20,16 @@ pub fn ObjectPath::channel(group : String, name : String) -> ObjectPath {
 }
 
 ///|
+fn ObjectPath::require_channel(self : ObjectPath) -> Unit raise TdmsError {
+  demand(
+    self.parts.length() == 2 &&
+    !self.parts[0].is_empty() &&
+    !self.parts[1].is_empty(),
+    "expected a valid channel path",
+  )
+}
+
+///|
 pub fn ObjectPath::text(self : ObjectPath) -> String raise TdmsError {
   demand(self.parts.length() <= 2, "path exceeds three-level hierarchy")
   if self.parts.is_empty() {
