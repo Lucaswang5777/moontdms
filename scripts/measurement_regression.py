@@ -79,6 +79,43 @@ def inherited_selection():
                 assert channel.properties['unit_string'] == 'mV'
 
 
+def scaled_siblings():
+    # Build independent bytes: a marked channel and an unmarked sibling share
+    # a parent. A reader that falls back to that parent must not rescale x.
+    for big in (False, True):
+        e = '>' if big else '<'
+        for owner in (GROUP, '/'):
+            meta = struct.pack(e + 'I', 4)
+            for path in ('/', GROUP):
+                meta += text(path, e) + struct.pack(e + 'I', 0xffffffff)
+                meta += props(ORDINARY if path == owner else {}, e)
+            for path, rules in ((X, {'NI_Scaling_Status': 'scaled'}), (D, {'NI_Number_Of_Scales': 0})):
+                meta += text(path, e) + struct.pack(e + 'IIIQ', 20, 2, 1, 3)
+                meta += props(dict(rules, unit_string='V'), e)
+            blob = segment(meta, struct.pack(e + '6h', 3, 5, 7, 1, 2, 3), big, toc=14)
+            for op in ('select', 'crop_raw'):
+                out = bytes.fromhex(call(op, blob, paths=[X, D], start=1, end=3, big_endian=big)['hex'])
+                channels = ref(out)['acq']
+                assert list(channels['x'][:]) == list(channels['d'][:]) == [5, 7]
+                assert list(channels['d'].raw_data) == [2, 3]
+                assert channels['d'].properties['unit_string'] == 'V'
+                physical = call('physical', out)
+                assert list(map(float, values(physical, X))) == values(physical, D) == [5, 7]
+
+
+def numeric_scale_properties():
+    # Boolean samples are valid; Boolean graph parameters are not numbers.
+    for key in ('NI_Number_Of_Scales', 'NI_Scale[0]_Linear_Slope',
+                'NI_Scale[0]_Linear_Y_Intercept', 'NI_Scale[0]_Linear_Input_Source'):
+        rules = {k: v for k, v in ORDINARY.items() if k != key}
+        metadata = struct.pack('<I', 1) + text(X, '<') + struct.pack('<IIIQ', 20, 2, 1, 3)
+        metadata += struct.pack('<I', len(rules) + 1) + props(rules, '<')[4:]
+        metadata += text(key, '<') + struct.pack('<IB', 33, 1)
+        blob = segment(metadata, struct.pack('<hhh', 1, 2, 3), toc=14)
+        assert values(call('decode', blob), X) == RAW
+        reject('physical', blob)
+
+
 def default_read():
     for rules in (ORDINARY, {'NI_Scale[0]_Scale_Type': 'Thermocouple'}):
         for blob in (ordinary(rules) + daq(), daq() + ordinary(rules)):
@@ -165,9 +202,11 @@ def metadata_edges():
 if __name__ == '__main__':
     inheritance()
     inherited_selection()
+    scaled_siblings()
+    numeric_scale_properties()
     default_read()
     segment_transitions()
     metadata_only_indexes()
     metadata_edges()
     print('PASS metadata regressions: NUL, duplicate names and paths, raw and physical waveform counts')
-    print('PASS measurement regressions: inherited graphs, mixed reads, empty headers, endian, shared buffers')
+    print('PASS measurement regressions: inherited graphs, scaled siblings, numeric properties, mixed reads, empty headers, endian, shared buffers')

@@ -165,6 +165,15 @@ fn Value::validate(self : Value, kind : DataType) -> Unit raise TdmsError {
 }
 
 ///|
+// Logical samples may be plotted as 0/1, but they are not numeric metadata.
+fn numeric_property(v : Value) -> Double raise TdmsError {
+  match v {
+    Signed(_) | Unsigned(_) | Real(_) => v.as_double()
+    _ => raise Invalid("expected numeric property")
+  }
+}
+
+///|
 pub fn Value::as_double(self : Value) -> Double raise TdmsError {
   match self {
     Signed(n) => n.to_double()

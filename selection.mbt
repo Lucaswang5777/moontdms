@@ -65,14 +65,9 @@ pub fn Document::select(
           }
         }
       }
-      if start > 0 && obj.property("wf_increment") is Some(increment) {
-        let dt = increment.as_double()
-        demand(finite(dt) && dt > 0.0, "invalid waveform increment")
-        let offset = match obj.property("wf_start_offset") {
-          Some(v) => v.as_double()
-          None => 0.0
-        }
-        let shifted = offset + start.to_double() * dt
+      if start > 0 && obj.property("wf_increment") is Some(_) {
+        let axis = obj.waveform()
+        let shifted = axis.offset + start.to_double() * axis.increment
         demand(finite(shifted), "waveform offset overflow")
         set_property(copy, {
           name: "wf_start_offset",

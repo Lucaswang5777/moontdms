@@ -99,8 +99,13 @@ fn read_daq_index(r : Reader, marker : UInt32) -> RawIndex raise TdmsError {
   for i = 0; i < n; i = i + 1 {
     let k = daq_kind(r.u32())
     let buffer = r.bounded(4, r.limits.max_objects, "DAQmx buffer index")
-    let offset = r.bounded(4, r.limits.max_bytes, "DAQmx offset")
     let digital = marker != 0x1269U
+    // Digital positions are bit addresses; compare bytes before narrowing.
+    let position = r.uint(4)
+    let offset = if digital { position >> 3 } else { position }
+    if offset > r.limits.max_bytes.to_uint64() {
+      raise Budget("DAQmx offset")
+    }
     let bitmap = r.uint(if digital { 1 } else { 4 })
     if bitmap != 0UL {
       raise Unsupported("DAQmx sample format bitmap")
@@ -115,13 +120,9 @@ fn read_daq_index(r : Reader, marker : UInt32) -> RawIndex raise TdmsError {
       id,
       kind: k,
       buffer,
-      offset: if digital {
-        offset / 8
-      } else {
-        offset
-      },
+      offset: offset.to_int(),
       bit: if digital {
-        Some(offset % 8)
+        Some((position & 7UL).to_int())
       } else {
         None
       },

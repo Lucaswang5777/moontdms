@@ -15,7 +15,7 @@ fn scale_number(
   key : String,
 ) -> Double raise TdmsError {
   let v = match obj.get(key) {
-    Some(v) => v.as_double()
+    Some(v) => numeric_property(v)
     None => raise Invalid("missing scale property: " + key)
   }
   demand(finite(v), "nonfinite scale coefficient")
@@ -29,7 +29,7 @@ fn scale_uint(
   fallback : UInt32?,
 ) -> UInt32 raise TdmsError {
   let v = match obj.get(key) {
-    Some(v) => v.as_double()
+    Some(v) => numeric_property(v)
     None =>
       match fallback {
         Some(n) => return n
@@ -506,18 +506,11 @@ fn Acquisition::materialize(
   let result = Document::new()
   let mut remaining = limits.max_samples
   let mut properties = limits.max_properties
-  let daq_groups : Map[String, Bool] = Map([])
   let channels : Map[String, DaqChannel] = Map([])
   let groups : Map[String, DataObject] = Map([])
   let plans : Map[String, Array[ScaleOp]] = Map([])
   let mut root : DataObject? = None
-  let parent_rules : Map[String, Array[Property]] = Map([])
   for obj in self.metadata.objects {
-    if !scale_ordinary && obj.path.parts.length() < 2 && declares_scale(obj) {
-      parent_rules[obj.path.text()] = obj.properties.filter(p => {
-        is_scale_property(p.name)
-      })
-    }
     match obj.path.parts {
       [] => root = Some(obj)
       [name] => groups[name] = obj
@@ -526,18 +519,11 @@ fn Acquisition::materialize(
   }
   for d in self.daqmx {
     channels[d.path.text()] = d
-    daq_groups[d.path.parts[0]] = true
   }
   for obj in self.metadata.objects {
     let copy = copy_object(obj, 0, obj.values.length())
     if obj.path.parts.length() < 2 {
-      // Some readers continue searching parent graphs even on marked channels.
-      if (
-          scale_ordinary ||
-          obj.path.parts.is_empty() ||
-          daq_groups.contains(obj.path.parts[0])
-        ) &&
-        declares_scale(obj) {
+      if scale_ordinary && declares_scale(obj) {
         mark_scaled(copy)
       }
     } else {
@@ -569,35 +555,6 @@ fn Acquisition::materialize(
         if !plan.is_empty() || daq is Some(_) {
           mark_scaled(copy)
         }
-      } else if !declares_scale(obj) &&
-        obj.property("NI_Scaling_Status") != Some(Textual("scaled")) {
-        // A mixed default read must keep ordinary counts raw. Preserve their
-        // inherited graph locally only if the same parent is being neutralized.
-        let group_rules = match group {
-          Some(g) => parent_rules.get(g.path.text())
-          None => None
-        }
-        let inherited = match group_rules {
-          Some(_) =>
-            if daq_groups.contains(obj.path.parts[0]) {
-              group_rules
-            } else {
-              None
-            }
-          None => parent_rules.get("/")
-        }
-        if inherited is Some(rules) {
-          // Inheritance selects a whole graph, never a union of properties.
-          // Check conflicting declarations before dropping inactive local keys.
-          ignore(scale_plan(obj))
-          copy.properties.retain(p => !is_scale_property(p.name))
-          for p in rules {
-            if copy.properties.length() >= properties {
-              raise Budget("properties")
-            }
-            copy.properties.push(p)
-          }
-        }
       }
     }
     if copy.properties.length() > properties {
@@ -607,5 +564,106 @@ fn Acquisition::materialize(
     result.objects.push(copy)
   }
   result.validate(limits)
-  result
+  if scale_ordinary {
+    result
+  } else {
+    result.for_export(limits)
+  }
+}
+
+///|
+// Some readers fall back to a parent even for explicitly scaled channels.
+// Disable only those ancestors. Resolve siblings against the ORIGINAL graph
+// hierarchy, moving a whole graph only when its owner is disabled.
+fn export_rules(
+  objects : Array[DataObject],
+  limits : Limits,
+) -> Map[String, Array[Property]] raise TdmsError {
+  let marked : Map[String, Bool] = Map([])
+  let changes : Map[String, Array[Property]] = Map([])
+  for obj in objects {
+    if obj.path.parts is [group, _] &&
+      obj.property("NI_Scaling_Status") == Some(Textual("scaled")) {
+      marked[group] = true
+    }
+  }
+  if marked.is_empty() {
+    return changes
+  }
+  let parents : Map[String, Array[Property]] = Map([])
+  for obj in objects {
+    if obj.path.parts.length() < 2 && declares_scale(obj) {
+      let key = obj.path.text()
+      let rules = obj.properties.filter(p => is_scale_property(p.name))
+      parents[key] = rules
+      if obj.path.parts.is_empty() || marked.contains(obj.path.parts[0]) {
+        let disabled = DataObject::new(obj.path, properties=rules.copy())
+        mark_scaled(disabled)
+        changes[key] = disabled.properties
+      }
+    }
+  }
+  if changes.is_empty() {
+    return changes
+  }
+  let mut remaining = limits.max_properties
+  for obj in objects {
+    if obj.path.parts is [group, _] &&
+      !declares_scale(obj) &&
+      obj.property("NI_Scaling_Status") != Some(Textual("scaled")) {
+      let key = ObjectPath::group(group).text()
+      let owner = if parents.contains(key) { key } else { "/" }
+      if changes.contains(owner) && parents.get(owner) is Some(rules) {
+        // Inactive local edges must not merge with an inherited graph.
+        ignore(scale_plan(obj))
+        if rules.length() > remaining {
+          raise Budget("properties")
+        }
+        remaining -= rules.length()
+        changes[obj.path.text()] = rules
+      }
+    }
+  }
+  changes
+}
+
+///|
+// Each replacement is emitted once; subsequent segments for the same path
+// keep non-scale metadata but cannot restore a stale coefficient or marker.
+fn Document::replace_rules(
+  self : Document,
+  changes : Map[String, Array[Property]],
+) -> Document raise TdmsError {
+  if changes.is_empty() {
+    return self
+  }
+  let objects = self.objects.map(obj => {
+    let key = obj.path.text()
+    match changes.get(key) {
+      None => obj
+      Some(rules) => {
+        let properties = obj.properties.filter(p => !is_scale_property(p.name))
+        for p in rules {
+          properties.push(p)
+        }
+        changes[key] = []
+        { ..obj, properties, }
+      }
+    }
+  })
+  { objects, }
+}
+
+///|
+fn Document::for_export(
+  self : Document,
+  limits : Limits,
+) -> Document raise TdmsError {
+  let changes = export_rules(self.objects, limits)
+  if changes.is_empty() {
+    return self
+  }
+  let doc = self.replace_rules(changes)
+  doc.validate(limits)
+  doc
 }

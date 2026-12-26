@@ -21,11 +21,11 @@ pub fn DataObject::waveform(self : DataObject) -> WaveformAxis raise TdmsError {
     }
   }
   let increment = match self.property("wf_increment") {
-    Some(v) => v.as_double()
+    Some(v) => numeric_property(v)
     None => raise Invalid("waveform increment is missing")
   }
   let offset = match self.property("wf_start_offset") {
-    Some(v) => v.as_double()
+    Some(v) => numeric_property(v)
     None => 0.0
   }
   let start_time = match self.property("wf_start_time") {

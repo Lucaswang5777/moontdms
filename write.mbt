@@ -58,6 +58,16 @@ pub fn write(
   big_endian~ : Bool = false,
   limits~ : Limits = Limits::default(),
 ) -> Bytes raise TdmsError {
+  doc.validate(limits)
+  write_contiguous(doc.for_export(limits), big_endian, limits)
+}
+
+///|
+fn write_contiguous(
+  doc : Document,
+  big_endian : Bool,
+  limits : Limits,
+) -> Bytes raise TdmsError {
   let objects = with_parents(doc, limits)
   let meta = Writer::new(big_endian, limits)
   let raw = Writer::new(big_endian, limits)

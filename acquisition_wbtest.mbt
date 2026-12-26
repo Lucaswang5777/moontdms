@@ -330,3 +330,42 @@ test "shared calibration plans do not share values or outlive a physical call" {
     assert_eq(a.metadata.objects[i].values, [Signed(i.to_int64())])
   }
 }
+
+///|
+test "digital scaler bit positions use byte budgets and record boundaries" {
+  for big in [false, true] {
+    for marker in [0x126aUL, 0x1369UL] {
+      let sample = fn(position : UInt64) -> Bytes raise TdmsError {
+        let limits = Limits::default()
+        let meta = Writer::new(big, limits)
+        meta.uint(1UL, 4)
+        meta.string("/'acq'/'d'")
+        meta.uint(marker, 4)
+        meta.uint(0xffffffffUL, 4)
+        meta.uint(1UL, 4)
+        meta.uint(1UL, 8)
+        meta.uint(1UL, 4)
+        meta.uint(0UL, 4)
+        meta.uint(0UL, 4)
+        meta.uint(position, 4)
+        meta.uint(0UL, 1)
+        meta.uint(0UL, 4)
+        meta.uint(1UL, 4)
+        meta.uint(32UL, 4)
+        meta.uint(0UL, 4)
+        let raw = Bytes::makei(32, i => if i == 31 { 0x82 } else { 0 })
+        daq_segment(meta.finish(), raw, big, limits)
+      }
+      let exact : Limits = { ..Limits::default(), max_bytes: 131, }
+      for line in [249UL, 255UL] {
+        let data = sample(line)
+        assert_eq(data.length(), 131)
+        let a = read_acquisition(data, limits=exact)
+        assert_eq(a.daqmx[0].scalers[0].values, [Unsigned(1UL)])
+        assert_true(rejected(data, limits={ ..exact, max_bytes: 130, }))
+      }
+      assert_true(rejected(sample(256UL), limits=exact))
+      assert_true(rejected(sample(0xffffffffUL)))
+    }
+  }
+}

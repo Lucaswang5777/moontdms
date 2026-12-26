@@ -19,6 +19,15 @@ pub fn write_interleaved(
   limits~ : Limits = Limits::default(),
 ) -> Bytes raise TdmsError {
   doc.validate(limits)
+  write_rows(doc.for_export(limits), big_endian, limits)
+}
+
+///|
+fn write_rows(
+  doc : Document,
+  big_endian : Bool,
+  limits : Limits,
+) -> Bytes raise TdmsError {
   let channels = doc.objects.filter(o => o.kind is Some(_))
   let count = if channels.is_empty() { 0 } else { channels[0].values.length() }
   for obj in channels {
@@ -27,7 +36,7 @@ pub fn write_interleaved(
     }
     demand(obj.values.length() == count, "unequal interleaved channel lengths")
   }
-  let ordinary = write(doc, big_endian~, limits~)
+  let ordinary = write_contiguous(doc, big_endian, limits)
   let seg = inspect(ordinary, limits~)[0]
   let out = Writer::new(false, limits)
   out.append(b"TDSm")
