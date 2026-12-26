@@ -65,8 +65,16 @@ fn ScaleRules::observe(self : ScaleRules, p : Property) -> Unit raise TdmsError 
     (F32, Real(n)) => Real(Float::from_double(n).to_double())
     _ => p.value
   }
-  if self.sampled && self.props.get(p.name) != Some(encoded) {
-    raise Unsupported("scaling metadata changes after samples")
+  if self.sampled {
+    // A change from -0 to +0 can change the sign of previously scaled data.
+    let same = match (self.props.get(p.name), encoded) {
+      (Some(Real(a)), Real(b)) =>
+        a.reinterpret_as_uint64() == b.reinterpret_as_uint64()
+      (old, current) => old == Some(current)
+    }
+    if !same {
+      raise Unsupported("scaling metadata changes after samples")
+    }
   }
   self.props[p.name] = encoded
 }

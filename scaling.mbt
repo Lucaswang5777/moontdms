@@ -261,7 +261,7 @@ fn table_value(x : Double, xs : Array[Double], ys : Array[Double]) -> Double {
 
 ///|
 // A finite Double is an integer multiple of 2^-1074 (at most 2098 bits).
-fn table_units(v : Double) -> @bigint.BigInt {
+fn binary_units(v : Double) -> @bigint.BigInt {
   let bits = v.abs().reinterpret_as_uint64()
   let exp = (bits >> 52).to_int()
   let frac = bits & 0xfffffffffffffUL
@@ -285,19 +285,30 @@ fn table_exact(
   ya : Double,
   yb : Double,
 ) -> Double {
-  let u = table_units(x)
-  let l = table_units(a)
-  let h = table_units(b)
-  let num = table_units(ya) * (h - u) + table_units(yb) * (u - l)
+  let u = binary_units(x)
+  let l = binary_units(a)
+  let h = binary_units(b)
+  let num = binary_units(ya) * (h - u) + binary_units(yb) * (u - l)
+  round_binary_units(num, h - l)
+}
+
+///|
+// Convert (num / den) * 2^-1074 to binary64, with positive den.
+// Shared by table interpolation and the final reduction of integer moments.
+fn round_binary_units(num : @bigint.BigInt, den : @bigint.BigInt) -> Double {
   if num.is_zero() {
     return 0.0
   }
   let mag = num.abs()
-  let den = h - l
   // Round once, to 53 significant bits or to the subnormal grid.
   let mut shift = (mag.bit_length() - den.bit_length() - 52).max(0)
   if shift > 0 && mag < den << (shift + 52) {
     shift -= 1
+  }
+  // An exponent beyond the largest finite binade must not wrap into the
+  // sign bit or NaN payload when assembling the rounded Double below.
+  if shift > 2045 {
+    return if num.compare_int(0) < 0 { -1.0 / 0.0 } else { 1.0 / 0.0 }
   }
   let unit = den << shift
   let q = mag / unit
@@ -311,6 +322,92 @@ fn table_exact(
   let y = ((shift.to_uint64() << 52) + mantissa).reinterpret_as_double()
   if num.compare_int(0) < 0 {
     -y
+  } else {
+    y
+  }
+}
+
+///|
+// Finite coefficients and input do not guarantee finite Horner stages.
+// Re-evaluate the entire node on overflow or severe cancellation: rounding
+// just the offending stage may still give infinity before a later subtraction.
+fn exact_polynomial(x : Double, coefficients : Array[Double]) -> Double {
+  let units = binary_units(x)
+  // Factor x as multiplier / 2^scale. Drop common powers of two so e.g.
+  // an integer argument never grows the denominator. At most 128 terms.
+  let drop = units.abs().ctz().min(1074)
+  let multiplier = units >> drop
+  let scale = 1074 - drop
+  let mut shift = 0
+  let mut y = binary_units(coefficients[coefficients.length() - 1])
+  for j = coefficients.length() - 2; j >= 0; j = j - 1 {
+    shift += scale
+    y = y * multiplier + (binary_units(coefficients[j]) << shift)
+    // With |x| >= 2, once |y| reaches 2^1024, no remaining finite
+    // coefficient can bring the polynomial back into range.
+    if x.abs() >= 2.0 && y.abs().bit_length() > 2098 + shift {
+      let neg = (y.compare_int(0) < 0) != (x < 0.0 && j % 2 == 1)
+      return if neg { -1.0 / 0.0 } else { 1.0 / 0.0 }
+    }
+  }
+  round_binary_units(y, @bigint.BigInt::from_int(1) << shift)
+}
+
+///|
+// The absolute-coefficient polynomial bounds *all* the terms before
+// cancellation. Testing only the last addition misses a succession of
+// moderate cancellations that can erase even the sign of the result.
+fn polynomial_value(x : Double, coefficients : Array[Double]) -> Double {
+  let ax = x.abs()
+  let mut y = 0.0
+  let mut magnitude = 0.0
+  let mut tiny_product = false
+  for j = coefficients.length() - 1; j >= 0; j = j - 1 {
+    let product = y * x
+    if y != 0.0 && product.abs() < 2.2250738585072014e-308 {
+      tiny_product = true
+    }
+    y = product + coefficients[j]
+    magnitude = magnitude * ax + coefficients[j].abs()
+  }
+  // Limit amplification of rounding errors; the switch only controls
+  // when to use exact arithmetic, never which results to accept.
+  if finite(x) &&
+    x != 0.0 &&
+    (
+      tiny_product ||
+      !finite(y) ||
+      (magnitude > 0.0 && y.abs() <= magnitude / 16384.0)
+    ) {
+    exact_polynomial(x, coefficients)
+  } else {
+    y
+  }
+}
+
+///|
+// Stored crop offsets become the origin of later time axes. Round them
+// just once, not once for the product and again for the sum. For streaming
+// values also guard cancellation and the binade next to overflow.
+fn affine_value(
+  x : Double,
+  slope : Double,
+  intercept : Double,
+  store_origin~ : Bool = false,
+) -> Double {
+  let y = x * slope + intercept
+  if intercept != 0.0 &&
+    slope != 0.0 &&
+    finite(x) &&
+    x != 0.0 &&
+    x.abs() != 1.0 &&
+    (
+      store_origin ||
+      y.abs() >= 8.98846567431158e307 ||
+      y.abs() <= intercept.abs() / 16384.0 ||
+      y.abs() < 2.2250738585072014e-308
+    ) {
+    exact_polynomial(x, [intercept, slope])
   } else {
     y
   }
@@ -408,15 +505,12 @@ fn compute_scales(
         }
         Pass(id) => source(id)
         Linear(id, slope, intercept) =>
-          source(id).map(v => Real(v.as_double() * slope + intercept))
+          source(id).map(v => {
+            Real(affine_value(v.as_double(), slope, intercept))
+          })
         Polynomial(id, coefficients) =>
           source(id).map(v => {
-            let x = v.as_double()
-            let mut y = 0.0
-            for j = coefficients.length() - 1; j >= 0; j = j - 1 {
-              y = y * x + coefficients[j]
-            }
-            Real(y)
+            Real(polynomial_value(v.as_double(), coefficients))
           })
         Table(id, xs, ys) =>
           source(id).map(v => Real(table_value(v.as_double(), xs, ys)))

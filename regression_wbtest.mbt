@@ -630,3 +630,120 @@ test "repeated contiguous chunks skip empty channels but interleaved counts stil
   assert_eq(found.objects[128].values.length(), 0)
   assert_true(rejected(patch_uint(full, 4, 46UL, 4)))
 }
+
+///|
+test "a signed-zero change to a sampled scale is not a repeat" {
+  for
+    owner in [
+      ObjectPath::channel("g", "x"),
+      ObjectPath::group("g"),
+      ObjectPath::root(),
+    ] {
+    let minus = slope_part(owner, -0.0)
+    let plus = slope_part(owner, 0.0)
+    for big_endian in [false, true] {
+      for pair in [[minus, plus], [plus, minus]] {
+        let w = Writer::new(false, Limits::default())
+        for part in pair {
+          w.append(write(part, big_endian~))
+        }
+        assert_true(
+          try {
+            ignore(read_acquisition(w.finish()))
+            false
+          } catch {
+            Unsupported(_) => true
+            _ => false
+          },
+        )
+        for interleaved in [false, true] {
+          assert_true(
+            try {
+              ignore(write_segments(pair, big_endian~, interleaved~))
+              false
+            } catch {
+              Unsupported(_) => true
+              _ => false
+            },
+          )
+          ignore(
+            read_acquisition(
+              write_segments([minus, minus], big_endian~, interleaved~),
+            ),
+          )
+        }
+      }
+    }
+  }
+}
+
+///|
+test "finite physical results survive overflow inside scale nodes" {
+  let path = ObjectPath::channel("g", "x")
+  let large = 0x7fe0000000000000UL.reinterpret_as_double()
+  let c = DataObject::new(path, kind=F64, values=[Real(large)])
+  let raw = 0xffffffffU
+  let steps : Array[ScaleOp] = [
+    Linear(raw, 2.0, -large),
+    Polynomial(raw, [-large, 2.0]),
+  ]
+  for step in steps {
+    assert_eq(compute_scales(c, None, [step]).1, [Real(large)])
+    let plan = [step, Table(0U, [0.0, 1.5 * large], [0.0, 3.0])]
+    assert_eq(compute_scales(c, None, plan).1, [Real(2.0)])
+  }
+  // A Horner stage itself may exceed Double range and later shrink again.
+  let unit = DataObject::new(path, kind=F64, values=[Real(1.0)])
+  // (2^27 + 1)*(2^27 - 1) - 2^54 = -1, not zero.
+  let near = DataObject::new(path, kind=F64, values=[Real(134217729.0)])
+  let cancel : ScaleOp = Linear(raw, 134217727.0, -18014398509481984.0)
+  assert_eq(compute_scales(near, None, [cancel]).1, [Real(-1.0)])
+  let quadratic : ScaleOp = Polynomial(raw, [-large, large, large])
+  assert_eq(compute_scales(unit, None, [quadratic]).1, [Real(large)])
+  assert_eq(compute_scales(c, None, [Linear(raw, 4.0, -large)]).1, [
+    Real(1.0 / 0.0),
+  ])
+  assert_eq(compute_scales(c, None, [Linear(raw, -4.0, large)]).1, [
+    Real(-1.0 / 0.0),
+  ])
+}
+
+///|
+test "polynomial preserves residuals through successive cancellations" {
+  let a = read_acquisition(independent_daqmx_fixture())
+  let path = a.daqmx[0].path
+  let owner = a.metadata.objects[0]
+  owner.properties.clear()
+  set_property(owner, {
+    name: "NI_Scale[1]_Scale_Type",
+    kind: Text,
+    value: Textual("Polynomial"),
+  })
+  set_property(owner, {
+    name: "NI_Scale[1]_Polynomial_Input_Source",
+    kind: U32,
+    value: Unsigned(0UL),
+  })
+  set_property(owner, {
+    name: "NI_Scale[1]_Polynomial_Coefficients_Size",
+    kind: U32,
+    value: Unsigned(4UL),
+  })
+  a.daqmx[0].scalers[0].values[1] = Signed(24576L)
+  // The high coefficient is exactly 8192 + 2^-39. At x = 24576,
+  // the three nonconstant terms sum to 24603 (not 24612).
+  for constant in [-24606.0, -24603.0, -24600.0] {
+    let co = [constant, -3145727.0, -201326464.0, 8192.000000000002]
+    for i = 0; i < co.length(); i = i + 1 {
+      set_property(owner, {
+        name: "NI_Scale[1]_Polynomial_Coefficients[\{i}]",
+        kind: F64,
+        value: Real(co[i]),
+      })
+    }
+    let raw = a.select([path], start=1, end=2).write(big_endian=true)
+    let physical = read_acquisition(raw).physical()
+    let reopened = read_acquisition(write(physical)).physical()
+    assert_eq(reopened.find(path).unwrap().values, [Real(constant + 24603.0)])
+  }
+}

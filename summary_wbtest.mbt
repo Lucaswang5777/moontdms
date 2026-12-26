@@ -79,3 +79,74 @@ test "variance can be finite even when the unnormalized sum overflows" {
   assert_eq(s.population_variance, Some(1.0e308))
   assert_eq(s.rms, Some(1.0e154))
 }
+
+///|
+test "U64 summary retains adjacent counter increments through TDMS I/O" {
+  let path = ObjectPath::channel("g", "counter")
+  for first in [8589934591UL, 9007199254740992UL, 18446744073709551614UL] {
+    let values = [Unsigned(first), Unsigned(first + 1UL)]
+    let doc : Document = {
+      objects: [DataObject::new(path, kind=U64, values~)],
+    }
+    for big_endian in [false, true] {
+      let obj = read(write(doc, big_endian~)).find(path).unwrap()
+      assert_eq(obj.values, values)
+      let s = obj.summary()
+      assert_eq(s.population_variance, Some(0.25))
+      assert_eq(s.finite_count, 2)
+      assert_eq(s.nonfinite_count, 0)
+    }
+  }
+}
+
+///|
+test "I64 summary keeps signed residuals, including Int64 minimum" {
+  let path = ObjectPath::channel("g", "residual")
+  for
+    (a, b, mean) in [
+      (9007199254740993L, -9007199254740992L, 0.5),
+      (9007199254740992L, -9007199254740993L, -0.5),
+      (9223372036854775807L, -9223372036854775808L, -0.5),
+    ] {
+    for values in [[Signed(a), Signed(b)], [Signed(b), Signed(a)]] {
+      let s = DataObject::new(path, kind=I64, values~).summary()
+      assert_eq(s.mean, Some(mean))
+      assert_eq(s.minimum, Some(b.to_double()))
+      assert_eq(s.maximum, Some(a.to_double()))
+    }
+  }
+}
+
+///|
+test "64-bit summaries round after division and validate every sample" {
+  let path = ObjectPath::channel("g", "c")
+  let near_min = DataObject::new(path, kind=I64, values=[
+    Signed(-9223372036854775808L),
+    Signed(-9223372036854775807L),
+    Signed(-9223372036854775807L),
+  ]).summary()
+  assert_eq(near_min.population_variance, Some(2.0 / 9.0))
+  let mixed = DataObject::new(path, kind=I64, values=[
+    Signed(-2L),
+    Signed(1L),
+    Signed(2L),
+  ]).summary()
+  assert_eq(mixed.mean, Some(1.0 / 3.0))
+  assert_eq(mixed.population_variance, Some(26.0 / 9.0))
+  assert_eq(mixed.rms, Some(3.0.sqrt()))
+  let empty = DataObject::new(path, kind=U64, values=[]).summary()
+  assert_eq(empty.mean, None)
+  assert_eq(empty.population_variance, None)
+  assert_eq(empty.rms, None)
+  assert_true(
+    try {
+      ignore(
+        DataObject::new(path, kind=U64, values=[Unsigned(1UL), Signed(-1L)]).summary(),
+      )
+      false
+    } catch {
+      Invalid(_) => true
+      _ => false
+    },
+  )
+}

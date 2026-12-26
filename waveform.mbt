@@ -41,6 +41,75 @@ pub fn DataObject::waveform(self : DataObject) -> WaveformAxis raise TdmsError {
 }
 
 ///|
+// Rounding a stored origin can move the first overflowing sample in either
+// direction. Check the two samples on either side of that boundary. A crop
+// supplies its exclusive end; an individual time lookup stores no new axis.
+fn WaveformAxis::coordinate(
+  self : WaveformAxis,
+  index : Int32,
+  end? : Int32,
+) -> Double raise TdmsError {
+  let remaining = self.count - 1 - index
+  let step = self.increment
+  let near_limit = self.offset + (self.count - 1).to_double() * step >=
+    8.98846567431158e307
+  let origin = affine_value(
+    index.to_double(),
+    step,
+    self.offset,
+    store_origin=end is Some(_) || near_limit,
+  )
+  if !near_limit ||
+    index == 0 ||
+    remaining <= 0 ||
+    !finite(origin) ||
+    origin == 0.0 {
+    return origin
+  }
+  // The positive step makes the valid times a prefix. Locate its last
+  // sample on the original axis, before rounding the new origin.
+  let valid = fn(i : Int32) {
+    finite(affine_value((index + i).to_double(), step, self.offset))
+  }
+  let has_tail = !valid(remaining)
+  let mut lo = if has_tail { 0 } else { remaining }
+  let mut hi = remaining
+  while hi - lo > 1 {
+    let mid = lo + (hi - lo) / 2
+    if valid(mid) {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  let fits = fn(base : Double, i : Int32) {
+    finite(affine_value(i.to_double(), step, base))
+  }
+  let lower = !fits(origin, lo)
+  if !lower && (!has_tail || !fits(origin, hi)) {
+    return origin
+  }
+  // The exact origin lies between the rounded value and this neighbour.
+  // If both miss the boundary no other Double can preserve it either.
+  let bits = origin.reinterpret_as_uint64()
+  let adjacent = (if (origin > 0.0) == lower { bits - 1UL } else { bits + 1UL }).reinterpret_as_double()
+  if !has_tail || (fits(adjacent, lo) && !fits(adjacent, hi)) {
+    return adjacent
+  }
+  // A valid-only slice can still be represented. Never write an axis
+  // which silently turns a genuine overflow into a finite timestamp.
+  demand(
+    end.unwrap_or(0) <= index + hi,
+    "unrepresentable waveform overflow boundary",
+  )
+  if lower {
+    adjacent
+  } else {
+    origin
+  }
+}
+
+///|
 pub fn WaveformAxis::at(
   self : WaveformAxis,
   index : Int32,
@@ -53,7 +122,7 @@ pub fn WaveformAxis::at(
     "invalid waveform axis",
   )
   demand(index >= 0 && index < self.count, "waveform index outside channel")
-  let x = self.offset + self.increment * index.to_double()
+  let x = self.coordinate(index)
   demand(finite(x), "waveform axis overflow")
   x
 }

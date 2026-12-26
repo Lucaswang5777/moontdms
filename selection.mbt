@@ -67,7 +67,7 @@ pub fn Document::select(
       }
       if start > 0 && obj.property("wf_increment") is Some(_) {
         let axis = obj.waveform()
-        let shifted = axis.offset + start.to_double() * axis.increment
+        let shifted = axis.coordinate(start, end=stop)
         demand(finite(shifted), "waveform offset overflow")
         set_property(copy, {
           name: "wf_start_offset",
