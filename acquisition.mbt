@@ -232,6 +232,8 @@ fn read_daq_raw(
       counts[s.buffer] = Some(idx.count)
     }
   }
+  // Width alone does not imply any rows. Only active scalers assign a count;
+  // an unused buffer contributes no bytes, even before a referenced buffer.
   let starts : Array[Int32] = []
   let mut chunk_bytes = 0
   for b = 0; b < widths.length(); b = b + 1 {

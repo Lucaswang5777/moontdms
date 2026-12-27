@@ -155,6 +155,22 @@ def segment_transitions():
         reject('raw', data)
 
 
+def unused_buffer_widths():
+    for big in (False, True):
+        e = '>' if big else '<'
+        samples = [111, 222, 333, -6, 10, 27]
+        for index in (0, 1):
+            record = ('d', [(3, index, 0, 0)], linear())
+            for n in (3, 6):
+                raw = struct.pack(e + 'h' * n, *samples[:n])
+                blob = fixture([record], [raw], [2, 2], count=3, big=big)
+                expected = ref(blob)['acq']['d'].raw_scaler_data[0].tolist()
+                assert expected == samples[:n]
+                actual = call('raw', blob)['daqmx'][0]['scalers'][0]['values']
+                assert actual == list(map(str, expected)), (index, big, n, actual)
+                reject('raw', fixture([record], [raw[:-2]], [2, 2], count=3, big=big))
+
+
 def metadata_only_indexes():
     for big in (False, True):
         e = '>' if big else '<'
@@ -206,7 +222,8 @@ if __name__ == '__main__':
     numeric_scale_properties()
     default_read()
     segment_transitions()
+    unused_buffer_widths()
     metadata_only_indexes()
     metadata_edges()
     print('PASS metadata regressions: NUL, duplicate names and paths, raw and physical waveform counts')
-    print('PASS measurement regressions: inherited graphs, scaled siblings, numeric properties, mixed reads, empty headers, endian, shared buffers')
+    print('PASS measurement regressions: inherited graphs, scaled siblings, numeric properties, mixed reads, empty headers, endian, shared and unused buffers')

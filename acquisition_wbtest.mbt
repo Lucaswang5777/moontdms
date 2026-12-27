@@ -369,3 +369,36 @@ test "digital scaler bit positions use byte budgets and record boundaries" {
     }
   }
 }
+
+///|
+test "unused DAQmx buffer widths contribute no rows to repeated chunks" {
+  for big in [false, true] {
+    let limits = Limits::default()
+    let meta = Writer::new(big, limits)
+    meta.uint(1UL, 4)
+    meta.string("/'acq'/'d'")
+    meta.uint(0x1269UL, 4)
+    meta.uint(0xffffffffUL, 4)
+    meta.uint(1UL, 4)
+    meta.uint(3UL, 8)
+    // One i16 scaler in buffer 1; both buffer widths are two bytes.
+    for field in [1UL, 3UL, 1UL, 0UL, 0UL, 0UL, 2UL, 2UL, 2UL, 0UL] {
+      meta.uint(field, 4)
+    }
+    let header = meta.finish()
+    let raw = Writer::new(big, limits)
+    for sample in [111UL, 222UL, 333UL, 65530UL, 10UL, 27UL] {
+      raw.uint(sample, 2)
+    }
+    let data = daq_segment(header, raw.finish(), big, limits)
+    assert_eq(read_acquisition(data).daqmx[0].scalers[0].values, [
+      Signed(111L),
+      Signed(222L),
+      Signed(333L),
+      Signed(-6L),
+      Signed(10L),
+      Signed(27L),
+    ])
+    assert_true(rejected(daq_segment(header, Bytes::make(8, 0), big, limits)))
+  }
+}

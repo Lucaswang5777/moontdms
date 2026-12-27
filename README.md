@@ -1,6 +1,6 @@
 # MoonTDMS
 
-纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.10`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
+纯 MoonBit 的 TDMS 2.0 测量数据交换库，模块 `Lucaswang5777/moontdms@0.2.11`。它把内存中的 TDMS 字节转换成有类型的对象、属性和通道，供采集接入、实验室数据整理和报表系统复用。核心库只依赖 MoonBit core，不依赖 Python、NI 运行时或本机动态库。
 
 ## 已实现范围
 
@@ -21,7 +21,7 @@
 在新 MoonBit 模块中固定版本：
 
 ```sh
-moon add Lucaswang5777/moontdms@0.2.10
+moon add Lucaswang5777/moontdms@0.2.11
 ```
 
 在消费者 `moon.pkg` 中导入：
@@ -101,6 +101,7 @@ I64/U64 与时间戳原字段始终保留整数精度。时间戳为 1904-01-01 
 0.2.0 起提供 `read_acquisition(bytes)`，把元数据/普通通道放在 `Acquisition.metadata`，把 DAQmx 每路精确原始流放在 `daqmx[].scalers`，不把 ADC counts 当成 V。`raw_channel(path)` 可按通道查询。`native_type` 区分 typed DAQmx 与 format-changing raw。
 
 - `a.physical()` 按通道→组→文件的 NI 属性查找缩放图，输出有单位的普通 `Document`；实现 Linear、Polynomial、Table、Add、Subtract、AdvancedAPI 和原始 scaler 节点。`NI_Scaling_Status=scaled` 避免重复换算，规范化输出也标记继承缩放已执行。NI Subtract 为 right−left；Table 按 scaled values 到 pre-scaled values 插值。
+- DAQmx 的缓冲区宽度不是样本数。只有当前 scaler 引用的缓冲区占用数据块空间。例如宽度为 `[2, 2]`，仅第二个缓冲区有一个每块 3 个样本的 i16 scaler，则每块 6 字节。12 字节读为连续两块（6 个样本），8 字节因尾块不完整而报错。
 - `a.select(paths, start=1, end=3).write()` 同步裁剪各 scaler，保存精确整数、scale id、NI 属性，并按 `wf_increment` 更新 `wf_start_offset`；重写采用 byte-aligned DAQmx 索引，重新组织段与缓冲，不保证原文件逐字节相同。digital bit 解包为 0/1 后规范化写出。
 - 显式标记 `NI_Scaling_Status=scaled` 的通道不再继承缩放。为防止外部读取器回退到组或文件级缩放，写出时会将相关父图标为已执行，仍依赖它的原始通道则保留一份完整的有效图。原始采样和非缩放属性不变，缩放属性所在层级可能变化；新增属性也计入 `max_properties`。
 - `write(a.physical())` 则生成普通物理值 TDMS；原始 counts 仍在原 `Acquisition`。未知传感器缩放可通过 raw 接口保留和裁剪，但 `physical` 明确报 Unsupported。
@@ -162,7 +163,7 @@ python scripts/cli_smoke.py
 python scripts/audit.py
 ```
 
-将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 87 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。另有跨段测量回归，覆盖混合通道、继承缩放写回、空首段、端序切换及共享缓冲区计数。npTDMS/numpy 仅为开发测试依赖。
+将 target 分别替换为 wasm-gc、wasm、js、native 进行四后端验证。当前 88 个 MoonBit 测试块含标量边界、大小端、Unicode、重复 chunk、属性覆盖、对象重排、失效后恢复索引、全部前缀截断、预算、JSON 嵌套深度、大偏移数值摘要与恶意偏移/类型/布尔/字符串检查。82 个普通格式独立 Python 差分场景和 99 个 DAQmx 验证场景（包含原始值、物理量、裁剪和拒绝路径）使用 `struct` 自建字节和 npTDMS 1.10.0 写出数据，双向核对通道值和属性。另有跨段测量回归，覆盖混合通道、继承缩放写回、空首段、端序切换、共享缓冲区计数和未引用的缓冲区宽度。npTDMS/numpy 仅为开发测试依赖。
 
 [CI](https://github.com/Lucaswang5777/moontdms/actions) 会运行四后端和四个工作流；实际状态以对应提交的绿色运行记录为准。[查重与选题记录](docs/competition/duplicate-check.md) 说明检索范围与邻近项目边界，不代表生态绝对唯一。
 
